@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- Recover work-history collection when the plugin reaches Orca's storage-key limit. Consolidate existing pages without dropping recorded evidence, and retain readable history if consolidation is interrupted.
+- Losslessly compress large worker-owned history, Control conversations, and briefing records to avoid per-value storage limits. Continue reading existing JSON records and preserve panel preferences and user-written notes.
+- Apply automatic-briefing retry backoff before provider preparation and request persistence, including when storage itself fails. Show specific storage-limit errors instead of a generic send failure.
+- Preserve inherited host APIs when wrapping storage. Add regression coverage for full storage, interrupted consolidation, oversized records, corrupt compressed data, and automatic versus manual retry behavior.
+
 ## 0.6.0
 
 - Add Dashboard alongside Graph, Board, and Agent without changing the existing startup view. Keep Control placement, exact targets, source navigation, and drafts across view changes.

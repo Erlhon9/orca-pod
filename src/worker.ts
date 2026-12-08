@@ -19,13 +19,15 @@ import { isControlProvider, relayTool, type ControlProvider } from './relay'
 import type { ChatItem } from './transcript'
 import { applyTopicPlan, parseTopicPlan, topicPlanFingerprint, type TopicPlan } from './topic-plan'
 import { topicPlanPrompt } from './topic-prompt'
-import { WATCH_KEY, emptyWatch, readWatchState, readWatchSettings, watchContext, watchDecision, watchPrompt, type WatchState, type WatchContext } from './control-watch'
+import { WATCH_KEY, emptyWatch, markWatchAttempt, readWatchState, readWatchSettings, watchContext, watchDecision, watchPrompt, type WatchState, type WatchContext } from './control-watch'
 import { WORK_JOURNAL_KEY, readWorkJournal } from './work-memory'
 import { normalize, type Snapshot, type Topic, type TopicSet } from './model'
 import { ProgressRepository } from './progress'
 import { dashboardQuery } from './dashboard'
 import { DashboardSource, MachineSource } from './dashboard-source'
 import { PriorityRepository, priorityChange } from './work-priority'
+import { packedStorage } from './storage'
+import { developmentHost, developmentTurn, developmentTool, closeDevelopmentDiagnostics } from './development-diagnostics'
 
 const CLI_CANDIDATES = [process.env.ORCA_CLI, '/usr/local/bin/orca', '/opt/homebrew/bin/orca'].filter(
   (p): p is string => typeof p === 'string' && p.length > 0
@@ -109,11 +111,12 @@ function killStaleControl(pid: number): Promise<string> {
 /** 워커가 내려갈 때 관제 프로세스도 내린다. */
 let controlRuntime: ControlEngine | null = null
 let controlBridge: ControlBridge | null = null
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   void Promise.resolve(controlRuntime?.shutdown()).catch(() => {})
   controlRuntime = null
   void controlBridge?.close()
   controlBridge = null
+  await closeDevelopmentDiagnostics()
 }
 
 /**
@@ -233,7 +236,9 @@ export function mergeSuggested(prev: TopicSet | undefined, fresh: Topic[], assig
   return { topics, assign: next, generatedAt: Date.now() }
 }
 
-export default function activate(orca: any): void {
+export default async function activate(orca: any, cli: typeof runCli = runCli): Promise<void> {
+  orca = await developmentHost(orca)
+  orca = Object.create(orca, { storage: { value: packedStorage(orca.storage) } })
   const progress=new ProgressRepository(orca.storage)
   const dashboardSource=new DashboardSource()
   const machineSource=new MachineSource()
@@ -288,8 +293,8 @@ export default function activate(orca: any): void {
 
   async function build(): Promise<Snapshot> {
     const [ps, terminals, ids, topics] = await Promise.all([
-      runCli(['worktree', 'ps']),
-      runCli(['terminal', 'list']).catch(() => null),
+      cli(['worktree', 'ps']),
+      cli(['terminal', 'list']).catch(() => null),
       workspaceIds(),
       topicSets().catch(() => ({}) as Record<string, TopicSet>)
     ])
@@ -336,7 +341,7 @@ export default function activate(orca: any): void {
   }
 
   async function terminalHandles(): Promise<Set<string>> {
-    const res = await runCli(['terminal', 'list']).catch(() => null)
+    const res = await cli(['terminal', 'list']).catch(() => null)
     return new Set<string>((res?.result?.terminals ?? []).map((t: any) => String(t.handle)))
   }
 
@@ -518,7 +523,7 @@ export default function activate(orca: any): void {
     const assertCurrent = () => { if (controlEpoch !== epoch || provider !== selected || controlRuntime !== rt) throw new Error('Control is no longer active') }
     const callRelay = (name: string, input: unknown, active: () => boolean = () => true) => {
       const requestId = activeTurn?.id
-      return relayTool({
+      return developmentTool(requestId, name, () => relayTool({
       readOnly: activeTurn?.kind === 'briefing' || activeTurn?.kind === 'topics' || activeTurn?.kind === 'watch',
       active: () => relayEnabled && active() && rt.view().busy && controlEpoch === epoch && provider === selected && controlRuntime === rt && activeTurn?.id === requestId,
       snapshot: async () => {
@@ -531,8 +536,8 @@ export default function activate(orca: any): void {
         }
         return value
       },
-      cli: args => { assertCurrent(); return runCli(args) }
-    }, name, input)
+      cli: args => { assertCurrent(); return cli(args) }
+    }, name, input))
     }
     await controlBridge?.close()
     controlBridge = null
@@ -569,23 +574,23 @@ export default function activate(orca: any): void {
       const owner = () => { if (!home) throw new CliError('관제를 실행할 워크스페이스가 없습니다'); return home }
       rt = new TerminalControlRuntime({
         launch: async prompt => {
-          const response = await runCli(['agent', 'launch', '--agent', selected, '--worktree', worktreeSelector(owner()), '--surface', 'terminal', `--prompt=${prompt}`], 90_000)
+          const response = await cli(['agent', 'launch', '--agent', selected, '--worktree', worktreeSelector(owner()), '--surface', 'terminal', `--prompt=${prompt}`], 90_000)
           return controlLaunchResult(response)
         },
-        send: (terminal, message) => runCli(['terminal', 'send', '--terminal', terminal, `--text=${message}`, '--enter', '--wait-submit', '5']),
+        send: (terminal, message) => cli(['terminal', 'send', '--terminal', terminal, `--text=${message}`, '--enter', '--wait-submit', '5']),
         read: async terminal => {
           const current = await snapshot(0)
           const workspace = current.workspaces[owner()]
           const agent = workspace?.agents.find(a => a.terminal === terminal && a.type === selected)
           const tab = workspace?.terminals.find(t => t.handle === terminal && t.kind === 'agent' && t.agentType === selected && t.connected)
           if (!agent && !tab) throw new CliError('관제 터미널을 찾지 못했습니다')
-          const response = await runCli(['terminal', 'read', '--terminal', terminal, '--screen'])
+          const response = await cli(['terminal', 'read', '--terminal', terminal, '--screen'])
           return { lines: controlScreenLines(response), working: agent?.state === 'working' }
         },
         interrupt: async terminal => {
           const current = (await snapshot(0)).workspaces[owner()]
           if (!current?.agents.some(a => a.terminal === terminal && a.type === selected)) throw new CliError('관제 터미널을 찾지 못했습니다')
-          await runCli(['terminal', 'send', '--terminal', terminal, '--interrupt'])
+          await cli(['terminal', 'send', '--terminal', terminal, '--interrupt'])
         },
         emit,
         saveTerminal: terminal => { ownedTerminal = terminal; if (provider === selected && runtime === rt) controlSelf = terminal; save() },
@@ -623,7 +628,7 @@ export default function activate(orca: any): void {
   })
   orca.panels.handle('pod.control.open', async () => {
     if (!controlSelf) throw new CliError('관제 터미널을 찾지 못했습니다')
-    await runCli(['terminal', 'switch', '--terminal', controlSelf])
+    await cli(['terminal', 'switch', '--terminal', controlSelf])
     return { opened: true }
   })
   orca.panels.handle('pod.control.view', async () => withProvider((await control()).view()))
@@ -642,7 +647,7 @@ export default function activate(orca: any): void {
         const before = rt.view()
         const from = provider
         const nextHistory = mergeControlHistory(sharedHistory, before.items, before.live ? [{ k: 'note', text: `미완료 응답 (${from}): ${before.live}`, at: Date.now(), ...(before.requestId ? { requestId: before.requestId } : {}) }] : [])
-        if (activeTurn?.status === 'running') { activeTurn.status = 'interrupted'; activeTurn.endedAt = Date.now(); saveTurns() }
+        if (activeTurn?.status === 'running') { activeTurn.status = 'interrupted'; activeTurn.endedAt = Date.now(); developmentTurn(activeTurn); saveTurns() }
         nextHistory.push({ k: 'note', text: `관제 전환: ${controlAgentLabel(from)} → ${controlAgentLabel(input.provider)}`, at: Date.now() })
         // 전환 자체는 이전 공급자를 호출하지 않는다. 사용량 한도 오류·응답 중에도 바꿀 수 있다.
         await orca.storage.set(CONTROL_HANDOFF_KEY, { items: nextHistory, to: input.provider, pending: true })
@@ -696,16 +701,17 @@ export default function activate(orca: any): void {
       }
       if ((prepared.kind === 'briefing' || prepared.kind === 'topics' || prepared.kind==='watch') && provider !== 'claude' && provider !== 'codex') throw new CliError('이 에이전트에서는 조회 전용 브리핑을 지원하지 않습니다')
       activeTurn = { ...prepared, id: randomUUID(), provider, startedAt: Date.now(), endedAt: null, status: 'running', answer: '' }
+      developmentTurn(activeTurn)
       turns = [...turns, activeTurn].slice(-80)
       if (isTopics) { topicSource = {requestId:activeTurn.id,snapshot:structuredClone(current),repoId}; topicPlan = null; topicError = null }
       if(context) {watchSource={requestId:activeTurn.id,context};watchError=null}
       try {
+        if(context) {
+          markWatchAttempt(watchState,context.key,Date.now())
+          await editWatch(()=>{})
+        }
         await saveTurns()
         if (isTopics) await orca.storage.set(TOPIC_PLAN_KEY,null)
-        if(context) await editWatch(next=>{
-          const previous=next.checkpoints[context.key]
-          next.checkpoints[context.key]={fingerprint:previous?.fingerprint??'',signals:previous?.signals??[],lastAttempt:Date.now(),lastSuccess:previous?.lastSuccess??0,lastCheck:previous?.lastCheck??0}
-        })
         if (epoch !== controlEpoch) throw new CliError('관제 에이전트를 변경하는 중입니다')
         await rt.send(activeTurn.text, images, pendingHandoff, activeTurn.id)
         if (epoch === controlEpoch && pendingHandoff) {
@@ -713,8 +719,8 @@ export default function activate(orca: any): void {
           await orca.storage.set(CONTROL_HANDOFF_KEY, { items: sharedHistory, to: provider, pending: false })
         }
       } catch (e: any) {
-        if (activeTurn?.status === 'running') { activeTurn.status = 'failed'; activeTurn.endedAt = Date.now(); saveTurns() }
-        throw new CliError(e?.message === '작업 중' ? '관제가 답하는 중입니다' : '보내지 못했습니다')
+        if (activeTurn?.status === 'running') { activeTurn.status = 'failed'; activeTurn.endedAt = Date.now(); developmentTurn(activeTurn); saveTurns() }
+        throw new CliError(e?.message === '작업 중' ? '관제가 답하는 중입니다' : /^Pod 저장|^Pod 기록|^저장된 Pod/.test(e?.message??'') ? e.message : '보내지 못했습니다')
       }
     } finally { sendingControl = false }
     return { sent: true }
@@ -746,6 +752,8 @@ export default function activate(orca: any): void {
         return {started:false,reason:decision}
       }
       if(selecting || sendingControl || runtime?.view().busy) return {started:false,reason:'busy'}
+      markWatchAttempt(watchState,context.key,Date.now())
+      await editWatch(()=>{})
       await control()
       if(provider!=='claude' && provider!=='codex') {
         if(manual) throw new CliError('이 에이전트에서는 조회 전용 브리핑을 지원하지 않습니다')
@@ -761,14 +769,14 @@ export default function activate(orca: any): void {
     } finally {watchPending=false}
   })
   orca.panels.handle('pod.control.stop', async () => {
-    if (activeTurn?.status === 'running') { activeTurn.status = 'interrupted'; activeTurn.endedAt = Date.now(); saveTurns() }
+    if (activeTurn?.status === 'running') { activeTurn.status = 'interrupted'; activeTurn.endedAt = Date.now(); developmentTurn(activeTurn); saveTurns() }
     await runtime?.stop()
     return { stopped: true }
   })
   orca.panels.handle('pod.control.reset', async () => {
     if (selecting || sendingControl) throw new CliError('관제 에이전트를 변경하는 중입니다')
     const rt = await control()
-    if (activeTurn?.status === 'running') { activeTurn.status = 'interrupted'; activeTurn.endedAt = Date.now(); saveTurns() }
+    if (activeTurn?.status === 'running') { activeTurn.status = 'interrupted'; activeTurn.endedAt = Date.now(); developmentTurn(activeTurn); saveTurns() }
     sharedHistory = []
     pendingHandoff = ''
     await orca.storage.set(CONTROL_HANDOFF_KEY, { items: [], to: provider, pending: false })
@@ -815,7 +823,7 @@ export default function activate(orca: any): void {
     // 호스트 목록에 없으면 그 워크스페이스의 터미널로 전환해서 연다.
     const live = w.terminals.find((t) => t.connected)
     if (live) {
-      await runCli(['terminal', 'switch', '--terminal', live.handle])
+      await cli(['terminal', 'switch', '--terminal', live.handle])
       return { opened: true }
     }
     throw new CliError('이 워크스페이스를 열 방법을 찾지 못했습니다')
@@ -823,7 +831,7 @@ export default function activate(orca: any): void {
 
   // 터미널 탭으로 바로 이동(그 워크스페이스로 함께 전환된다).
   orca.panels.handle('pod.focusTerminal', async (input: { terminal: string }) => {
-    await runCli(['terminal', 'switch', '--terminal', text(input?.terminal, 'terminal', 200)])
+    await cli(['terminal', 'switch', '--terminal', text(input?.terminal, 'terminal', 200)])
     return { opened: true }
   })
 
@@ -832,7 +840,7 @@ export default function activate(orca: any): void {
     const snap = await snapshot()
     const agent = snap.workspaces[id]?.agents.find((a) => a.key === input?.agentKey)
     if (agent?.terminal) {
-      await runCli(['terminal', 'switch', '--terminal', agent.terminal])
+      await cli(['terminal', 'switch', '--terminal', agent.terminal])
       return { opened: true }
     }
     const w = snap.workspaces[id]
@@ -845,13 +853,13 @@ export default function activate(orca: any): void {
 
   orca.panels.handle('pod.interrupt', async (input: { terminal: string }) => {
     const terminal = text(input?.terminal, 'terminal', 200)
-    await runCli(['terminal', 'send', '--terminal', terminal, '--interrupt'])
+    await cli(['terminal', 'send', '--terminal', terminal, '--interrupt'])
     return afterChange({ sent: true })
   })
 
   orca.panels.handle('pod.screen', async (input: { terminal: string; lines?: number }) => {
     const terminal = text(input?.terminal, 'terminal', 200)
-    const res = await runCli(['terminal', 'read', '--terminal', terminal, '--screen'])
+    const res = await cli(['terminal', 'read', '--terminal', terminal, '--screen'])
     const t = res?.result?.terminal ?? {}
     const lines: string[] = Array.isArray(t.tail) ? t.tail.map(String) : String(t.tail ?? '').split('\n')
     while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
@@ -895,7 +903,7 @@ export default function activate(orca: any): void {
     for (const raw of list) {
       const terminal = text(raw, 'terminal', 200)
       try {
-        await runCli(['terminal', 'close', '--terminal', terminal, '--tab'])
+        await cli(['terminal', 'close', '--terminal', terminal, '--tab'])
         closed++
       } catch {
         failed.push(terminal)
@@ -961,7 +969,7 @@ export default function activate(orca: any): void {
 
   orca.panels.handle('pod.tail', async (input: { terminal: string }) => {
     const terminal = text(input?.terminal, 'terminal', 200)
-    const res = await runCli(['terminal', 'read', '--terminal', terminal, '--screen'])
+    const res = await cli(['terminal', 'read', '--terminal', terminal, '--screen'])
     const t = res?.result?.terminal ?? {}
     const raw: string = typeof t.tail === 'string' ? t.tail : Array.isArray(t.tail) ? t.tail.join('\n') : ''
     const lines = raw
@@ -974,20 +982,20 @@ export default function activate(orca: any): void {
   orca.panels.handle('pod.setStatus', async (input: { id: string; status: string }) => {
     const id = text(input?.id, 'id')
     const status = text(input?.status, 'status', 80)
-    await runCli(['worktree', 'set', '--worktree', worktreeSelector(id), '--workspace-status', status])
+    await cli(['worktree', 'set', '--worktree', worktreeSelector(id), '--workspace-status', status])
     return afterChange({ ok: true })
   })
 
   orca.panels.handle('pod.setComment', async (input: { id: string; comment: string }) => {
     const id = text(input?.id, 'id')
     const comment = typeof input?.comment === 'string' ? input.comment.slice(0, 2_000) : ''
-    await runCli(['worktree', 'set', '--worktree', worktreeSelector(id), `--comment=${comment}`])
+    await cli(['worktree', 'set', '--worktree', worktreeSelector(id), `--comment=${comment}`])
     return afterChange({ ok: true })
   })
 
   orca.panels.handle('pod.markRead', async (input: { id: string }) => {
     const id = text(input?.id, 'id')
-    await runCli(['worktree', 'set', '--worktree', worktreeSelector(id), '--read'])
+    await cli(['worktree', 'set', '--worktree', worktreeSelector(id), '--read'])
     return afterChange({ ok: true })
   })
 
@@ -997,7 +1005,7 @@ export default function activate(orca: any): void {
     // 작업실에서 바로 이어 쓰도록 터미널로 띄운다(대화창은 CLI 로 입력을 보낼 수 없다).
     const args = ['agent', 'launch', '--agent', agent, '--worktree', worktreeSelector(id), '--surface', 'terminal']
     if (input?.prompt) args.push(`--prompt=${text(input.prompt, '프롬프트')}`)
-    const terminal = await newHandleAfter(() => runCli(args, 60_000))
+    const terminal = await newHandleAfter(() => cli(args, 60_000))
     cache = null
     return afterChange({ ok: true, terminal })
   })
@@ -1006,7 +1014,7 @@ export default function activate(orca: any): void {
     const id = text(input?.id, 'id')
     const args = ['terminal', 'create', '--worktree', worktreeSelector(id)]
     if (input?.title) args.push('--title', text(input.title, '제목', 80))
-    const terminal = await newHandleAfter(() => runCli(args, 30_000))
+    const terminal = await newHandleAfter(() => cli(args, 30_000))
     cache = null
     return afterChange({ ok: true, terminal })
   })
@@ -1022,7 +1030,7 @@ export default function activate(orca: any): void {
       else args.push('--no-parent')
       if (input?.agent) args.push('--agent', text(input.agent, 'agent', 40))
       if (input?.agent && input?.prompt) args.push(`--prompt=${text(input.prompt, '프롬프트')}`)
-      await runCli(args, 120_000)
+      await cli(args, 120_000)
       idsAt = 0
       // 새로 생긴 워크스페이스를 찾아 주제를 붙인다.
       const after = await snapshot(0)

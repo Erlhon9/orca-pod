@@ -92,12 +92,13 @@ export function historicalSnapshot(works:ProgressWork[],at:number):Snapshot {
   return {at,repos:[...repos.values()],workspaces,statuses:[...new Set(works.map(w=>w.status))]}
 }
 
-export interface ProgressStorage {get(key:string):Promise<unknown>;set(key:string,value:any):Promise<unknown>}
+export interface ProgressStorage {get(key:string):Promise<unknown>;set(key:string,value:any):Promise<unknown>;keys?():Promise<string[]>;delete?(key:string):Promise<unknown>}
 /** 불변 페이지를 먼저 저장하고 참조·처리 위치를 루트 갱신 한 번으로 공개한다. */
 export class ProgressRepository {
   private root:ProgressRoot|null=null
   private pages=new Map<string,ProgressEvent[]>()
   private queue:Promise<unknown>=Promise.resolve()
+  private cleaned=false
   constructor(private storage:ProgressStorage){}
   private async load():Promise<ProgressRoot> {
     if(this.root)return this.root
@@ -109,8 +110,49 @@ export class ProgressRepository {
     return this.root=rest
   }
   private serialize<T>(job:()=>Promise<T>):Promise<T> {const run=this.queue.catch(()=>{}).then(job);this.queue=run;return run}
+  private async page(key:string):Promise<ProgressEvent[]> {
+    const page=this.pages.get(key)??await this.storage.get(key)
+    if(!Array.isArray(page)||page.some(e=>!e||typeof e.id!=='string'||!e.workspace||typeof e.evidence!=='string'||typeof e.source!=='string'||!Number.isFinite(e.at)))throw new Error('작업 기록의 일부를 읽지 못했습니다')
+    this.pages.set(key,page)
+    return page
+  }
+  private async compact(root:ProgressRoot):Promise<ProgressRoot> {
+    if(!this.storage.delete)return root
+    if(!this.cleaned&&this.storage.keys) {
+      const referenced=new Set(root.pages.map(page=>page.key))
+      for(const key of await this.storage.keys())if(key.startsWith(PROGRESS_KEY+'.page.')&&!referenced.has(key)){await this.storage.delete(key);this.pages.delete(key)}
+      this.cleaned=true
+    }
+    if(root.pages.length<128)return root
+    const groups:ProgressRoot['pages'][]=[]
+    let group:ProgressRoot['pages']=[],size=0
+    for(const ref of root.pages) {
+      const length=Buffer.byteLength(JSON.stringify(await this.page(ref.key)))
+      if(group.length&&size+length>128*1024){groups.push(group);group=[];size=0}
+      group.push(ref);size+=length
+    }
+    if(group.length)groups.push(group)
+    for(const refs of groups) {
+      if(refs.length<2)continue
+      const seen=new Set<string>(),page:ProgressEvent[]=[]
+      for(const ref of refs)for(const event of await this.page(ref.key))if(!seen.has(event.id)){seen.add(event.id);page.push(event)}
+      // 첫 페이지를 이미 공개된 기록의 합집합으로 바꾼다. 항목 한도가 찬 상태에서도
+      // 새 키 없이 복구한다. 루트 저장 전에 중단돼도 조회의 ID 중복 제거로 내용은 같다.
+      const key=refs[0].key
+      await this.storage.set(key,page)
+      this.pages.set(key,page)
+      const keys=new Set(refs.map(ref=>ref.key)),next=structuredClone(root)
+      const index=next.pages.findIndex(ref=>ref.key===key)
+      next.pages=next.pages.filter(ref=>!keys.has(ref.key))
+      next.pages.splice(index,0,{key,from:Math.min(...page.map(e=>e.at)),to:Math.max(...page.map(e=>e.at))})
+      await this.storage.set(PROGRESS_KEY,next)
+      this.root=root=next
+      for(const ref of refs.slice(1)){await this.storage.delete(ref.key);this.pages.delete(ref.key)}
+    }
+    return root
+  }
   async observe(snap:Snapshot):Promise<boolean> {return this.serialize(async()=>{
-    const root=await this.load(),{next,events}=observeProgress(root,snap)
+    const root=await this.compact(await this.load()),{next,events}=observeProgress(root,snap)
     // 바뀌지 않은 입력은 최대 1분 간격으로만 마지막 관측 시각을 저장한다.
     if(root.startedAt&& !events.length &&JSON.stringify(root.cursors)===JSON.stringify(next.cursors)&&JSON.stringify(root.proofs)===JSON.stringify(next.proofs)&&snap.at-root.lastAt<60_000)return false
     for(let offset=0;offset<events.length;) {
@@ -133,9 +175,7 @@ export class ProgressRepository {
   private async all(root:ProgressRoot):Promise<ProgressEvent[]> {
     const all:ProgressEvent[]=[]
     for(const p of root.pages) {
-      const page=this.pages.get(p.key)??await this.storage.get(p.key)
-      if(!Array.isArray(page)||page.some(e=>!e||typeof e.id!=='string'||!e.workspace||typeof e.evidence!=='string'||typeof e.source!=='string'||!Number.isFinite(e.at)))throw new Error('작업 기록의 일부를 읽지 못했습니다')
-      this.pages.set(p.key,page)
+      const page=await this.page(p.key)
       all.push(...page)
     }
     const seen=new Set<string>(),withdrawn=new Set(all.filter(e=>root.retracted.includes(e.id)&&!!root.confirmed[e.id]).map(e=>e.source))

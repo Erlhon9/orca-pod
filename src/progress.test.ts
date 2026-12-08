@@ -1,10 +1,53 @@
 import { assert, test } from 'orca/testing'
 import { emptyProgress, historicalSnapshot, observeProgress, PROGRESS_KEY, ProgressRepository, progressDate, readProgressQuery } from './progress'
 import type { Snapshot } from './model'
+import { packedStorage } from './storage'
 const BASE=Date.UTC(2026,10,23,3)
 const source=():Snapshot=>({at:BASE,repos:[{id:'r',name:'Example',topics:[{id:'t',name:'서비스',keywords:[]},{id:'sub',name:'연동',parent:'t',keywords:[]}],workspaceIds:['w']}],workspaces:{w:{id:'w',workspaceId:null,name:'Example work',repoId:'r',repo:'Example',path:'/fictional/example',branch:'example',status:'in-progress',parentId:null,childIds:[],isMain:false,pinned:false,unread:false,activity:'active',lastActivityAt:BASE,liveTerminals:0,terminals:[],topic:'sub',pr:{number:1,state:'open',checks:'pending',title:'Example change',url:'https://github.com/example/a/pull/1'},comment:'',agents:[{key:'s',type:'claude',title:'Example session',state:'working',prompt:'',lastMessage:'Checking',tool:null,since:BASE,updatedAt:BASE,subagents:0,surface:'chat',terminal:null,interrupted:false}]}},statuses:['in-progress']})
 function storage(){const data=new Map<string,unknown>();let failRoot=false,failRead=false;return {data,fail:(v:boolean)=>{failRoot=v},failRead:(v:boolean)=>{failRead=v},get:async(key:string)=>{if(failRead)throw new Error('fictional read failure');return structuredClone(data.get(key))},set:async(key:string,value:unknown)=>{if(failRoot&&key===PROGRESS_KEY)throw new Error('fictional root failure');data.set(key,structuredClone(value))}}}
 const query={date:'2026-11-23',timezone:'Asia/Seoul',repoId:null,topicPath:null}
+
+test('1024개 항목이 찬 기록을 손실 없이 묶어 재시작 후에도 새 기록을 저장한다',async()=>{
+ const data=new Map<string,any>(),root=emptyProgress(),snap=source()
+ const base=observeProgress(root,snap);snap.at++;snap.workspaces.w.agents[0].lastMessage='Committed evidence'
+ const event=observeProgress(base.next,snap).events[0]
+ Object.assign(root,base.next)
+ for(let i=0;i<1023;i++) {
+   const key=PROGRESS_KEY+'.page.old-'+i,at=BASE+i+1
+   data.set(key,[{...event,id:'event-'+i,at}]);root.pages.push({key,from:at,to:at})
+ }
+ root.lastAt=BASE+1023;data.set(PROGRESS_KEY,root)
+ const raw={get:async(key:string)=>structuredClone(data.get(key)),set:async(key:string,value:any)=>{
+   if(!data.has(key)&&data.size>=1024)throw new Error('storage exceeds the 1024-key limit')
+   if(Buffer.byteLength(JSON.stringify(value))>262144)throw new Error('value exceeds 262144 bytes')
+   data.set(key,structuredClone(value))
+ },keys:async()=>[...data.keys()],delete:async(key:string)=>{data.delete(key)}}
+ const store=packedStorage(raw),repo=new ProgressRepository(store)
+ snap.at=BASE+2000;snap.workspaces.w.agents[0].lastMessage='New evidence'
+ await repo.observe(snap)
+ const restored=new ProgressRepository(store),view=await restored.view(query,BASE+3000)
+ assert.equal(view.count,1024);assert.ok(data.size<128)
+ assert.equal(view.events[0].evidence,'New evidence')
+ const allIds=new Set<string>();let cursor:string|null=null
+ do{const page=await restored.view({...query,cursor},BASE+3000);for(const e of page.events)allIds.add(e.id);cursor=page.nextCursor}while(cursor)
+ for(let i=0;i<1023;i++)assert.ok(allIds.has('event-'+i))
+})
+
+test('페이지를 묶다가 루트 저장이 실패해도 과거 기록은 중복·누락 없이 복원된다',async()=>{
+ const data=new Map<string,any>(),snap=source(),base=observeProgress(emptyProgress(),snap)
+ snap.at++;snap.workspaces.w.agents[0].lastMessage='Committed evidence'
+ const event=observeProgress(base.next,snap).events[0],root=base.next
+ for(let i=0;i<128;i++){const key=PROGRESS_KEY+'.page.'+i;data.set(key,[{...event,id:String(i),at:BASE+i+1}]);root.pages.push({key,from:BASE+i+1,to:BASE+i+1})}
+ data.set(PROGRESS_KEY,root);let fail=true
+ const raw={get:async(key:string)=>structuredClone(data.get(key)),set:async(key:string,value:any)=>{if(fail&&key===PROGRESS_KEY)throw new Error('root unavailable');data.set(key,structuredClone(value))},keys:async()=>[...data.keys()],delete:async(key:string)=>{data.delete(key)}}
+ const store=packedStorage(raw),repo=new ProgressRepository(store)
+ snap.at=BASE+2000
+ let failed=false;try{await repo.observe(snap)}catch{failed=true}
+ assert.equal(failed,true)
+ assert.equal((await new ProgressRepository(store).view(query,BASE+3000)).count,128)
+ fail=false;await new ProgressRepository(store).observe(snap)
+ assert.equal((await new ProgressRepository(store).view(query,BASE+3000)).count,129)
+})
 
 test('첫 관측은 기준으로만 남기고 시간·대기 변화와 완료 주장은 검증된 기록으로 바뀌지 않는다',()=>{
  const snap=source();snap.workspaces.w.pr!.checks='success'

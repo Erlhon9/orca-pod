@@ -2,7 +2,7 @@
 
 **Understand, prioritize, and continue work across Orca sessions.**
 
-Version **0.6.0** · [Release notes](CHANGELOG.md#060)
+Version **0.6.1** · [Release notes](CHANGELOG.md#061)
 
 ![Pod graph with fictional example workspaces](images/graph.jpg)
 

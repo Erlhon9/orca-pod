@@ -3,6 +3,41 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
 import { readFile, unlink } from 'node:fs/promises'
 import { ATTACH_DIR, cleanTopics, mergeSuggested, pickControlHome, userMessage } from './worker'
+import { WATCH_KEY, emptyWatch } from './control-watch'
+
+test('개발용 관측기가 호스트 API를 상속해 감싸도 시작과 기록 조회가 동작한다',async()=>{
+  const host=mockHost({}),cli:typeof main.runCli=async()=>({result:{worktrees:[],terminals:[]}})
+  const worker=await mountWorker({default:(orca:any)=>main.default(Object.create(orca),cli),deactivate:main.deactivate},{host})
+  try {
+    const snapshot=await worker.request('pod.snapshot',{}) as any
+    assert.deepEqual(snapshot.workspaces,{})
+    const records=await worker.request('pod.progress.view',{}) as any
+    assert.equal(records.error,null)
+  } finally {await worker.deactivate()}
+})
+
+test('브리핑 준비 중 저장이 실패해도 자동 재시도는 대기하고 수동 재시도만 즉시 허용한다',async()=>{
+  const state=emptyWatch();state.settings={intervalMinutes:15,changes:true,scopeMode:'all'}
+  let attempts=0,now=Date.UTC(2026,11,8),originalNow=Date.now
+  const host=mockHost({storage:{[WATCH_KEY]:state as any},results:{'storage.set':({key}:any)=>{
+    if(key===WATCH_KEY){attempts++;throw new Error('storage exceeds the 1024-key limit')}
+    return {ok:true}
+  }}})
+  const cli:typeof main.runCli=async(args)=>args[0]==='worktree'?{result:{worktrees:[{worktreeId:'r::/fictional/w',repoId:'r',repo:'Example',path:'/fictional/w',displayName:'Work',workspaceStatus:'in-progress',agents:[]}]}}:{result:{terminals:[]}}
+  Date.now=()=>now
+  const worker=await mountWorker({default:(orca:any)=>main.default(orca,cli),deactivate:main.deactivate},{host})
+  try {
+    const input={scope:{repoId:null,topicKey:null},manual:false}
+    const first=await worker.request('pod.control.watch.check',input) as any
+    assert.equal(first.reason,'error');assert.equal(attempts,1)
+    now+=61_000
+    const retry=await worker.request('pod.control.watch.check',input) as any
+    assert.equal(retry.reason,'skip');assert.equal(attempts,1)
+    let error='';try{await worker.request('pod.control.watch.check',{...input,manual:true})}catch(e){error=(e as Error).message}
+    assert.equal(error,'Pod 저장 항목 한도에 도달했습니다');assert.equal(attempts,2)
+    assert.equal(host.calls.some(call=>/agent.launch|terminal.send/.test(call.method)),false)
+  } finally {Date.now=originalNow;await worker.deactivate()}
+})
 
 test('자동 브리핑은 기본 중지이며 주기 설정을 검증하고 설정만으로 모델을 실행하지 않는다', async () => {
   const worker=await mountWorker(main,{host:mockHost({})})
