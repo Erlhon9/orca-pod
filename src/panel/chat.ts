@@ -213,6 +213,7 @@ function durLabel(ms: number): string {
 }
 
 export interface ChatRenderOptions {
+  showDurations?: boolean
   /** 에이전트가 지금 일하는 중이면 마지막 도구 묶음을 진행 중으로 그린다. */
   working: boolean
   workingSince: number
@@ -236,7 +237,7 @@ export function renderChat(items: ChatItem[], o: ChatRenderOptions): HTMLElement
     tools = []
   }
   const endTurn = () => {
-    if (turnStart && turnEnd > turnStart) {
+    if (o.showDurations!==false && turnStart && turnEnd > turnStart) {
       const d = durLabel(turnEnd - turnStart)
       if (d) out.push(h('div', { class: 'turn-end' }, h('span', null, t(`{d} 작업`, { d }))))
     }
@@ -256,7 +257,7 @@ export function renderChat(items: ChatItem[], o: ChatRenderOptions): HTMLElement
     }
     flushTools(false)
     const scope = o.scope?.(it)
-    if (scope && (it.k === 'user' || it.k === 'text')) out.push(h('div', { class: 'chat-scope' }, scope.label))
+    if (scope?.label && (it.k === 'user' || it.k === 'text')) out.push(h('div', { class: 'chat-scope' }, scope.label))
     if (it.k === 'user') {
       endTurn()
       turnStart = it.at

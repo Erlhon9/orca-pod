@@ -16,6 +16,8 @@ export interface AgentView {
   subagents: number
   surface: 'terminal' | 'chat'
   terminal: string | null
+  /** Orca가 제공한 원문 조회·채팅 전송 주소. provider paneKey에서 추측하지 않는다. */
+  orcaSessionId?: string | null
   interrupted: boolean
 }
 
@@ -201,6 +203,7 @@ export function normalizeAgent(raw: Json, terminalByPane: Map<string, string>, n
     subagents: Array.isArray(raw.children) ? raw.children.length : 0,
     surface: chat ? 'chat' : 'terminal',
     terminal,
+    orcaSessionId: typeof raw.orcaSessionId==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(raw.orcaSessionId) ? raw.orcaSessionId : null,
     interrupted: raw.interrupted === true
   }
 }

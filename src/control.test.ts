@@ -43,7 +43,7 @@ test('세션 지도: 끝난 세션·빈 워크스페이스는 빼고, 에이전�
   assert.deepEqual(m.workspaces[0].sessions.map((s) => s.title), ['살아 있음'])
 })
 
-test('Claude 관제는 승인 생략·기본 도구·사용자 설정 없이 Pod 도구 세 개만 연다', () => {
+test('Claude 관제는 승인 생략·기본 도구·사용자 설정 없이 Pod 도구만 연다', () => {
   const args = controlArgs('/demo/control')
   assert.equal(args.includes('bypassPermissions'), false)
   assert.equal(args.includes('--dangerously-skip-permissions'), false)
@@ -53,9 +53,20 @@ test('Claude 관제는 승인 생략·기본 도구·사용자 설정 없이 Pod
   assert.ok(args.includes('--restricted'))
   assert.ok(args.includes('--strict-mcp-config'))
   assert.deepEqual(args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--strict-mcp-config')), [
-    'mcp__pod__pod_sessions', 'mcp__pod__pod_read_session', 'mcp__pod__pod_send_session'
+    'mcp__pod__pod_attention_propose', 'mcp__pod__pod_reminders', 'mcp__pod__pod_reminder_change', 'mcp__pod__pod_attention', 'mcp__pod__pod_attention_change', 'mcp__pod__pod_search_history', 'mcp__pod__pod_sessions', 'mcp__pod__pod_read_session', 'mcp__pod__pod_send_session'
   ])
   for (const name of ['Bash', 'Read', 'Glob', 'Grep', 'SendMessage', 'ListAgents']) assert.equal(args.includes(name), false)
+})
+
+test('관제 지도도 provider 키에서 주소를 추측하지 않고 Orca가 준 UUID만 사용한다',()=>{
+  const id='3540ecf3-47c3-4876-b825-81bf5d6b3595'
+  const snap={at:1,statuses:[],repos:[{id:'r',name:'Repo',workspaceIds:['a'],topics:[]}],workspaces:{a:ws('a',[
+    agent({key:'structured-agent-session-'+id,surface:'chat'}),
+    agent({key:'terminal:leaf',terminal:'term_1',orcaSessionId:id})
+  ])}} as unknown as Snapshot
+  const sessions=controlMap(snap).workspaces[0].sessions
+  assert.equal(sessions[0].address,null)
+  assert.equal(sessions[1].address,'orca_session_id:'+id)
 })
 
 test('관제 설정은 사용자 전용 권한으로 저장하고 기존 파일 심볼릭 링크를 따라 쓰지 않는다', async () => {

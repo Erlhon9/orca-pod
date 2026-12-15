@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "pod",
   "name": "Pod",
-  "version": "0.6.1",
-  "description": "See and steer every Orca workspace and agent session on one map",
+  "version": "0.7.0",
+  "description": "Continue unfinished work across Orca sessions and keep important updates in view",
   "cover": {
     "path": "images/graph.jpg",
     "alt": "Pod graph: a repository in the middle, topics around it, workspace cards with live sessions, and the control bar at the bottom"
@@ -31,7 +31,7 @@
     }
   ],
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.309"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -62,6 +62,9 @@
     ]
   },
   "capabilities": [
+    {
+      "kind": "notifications:show"
+    },
     {
       "kind": "storage:own"
     },

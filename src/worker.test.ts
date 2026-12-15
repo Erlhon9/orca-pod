@@ -4,6 +4,106 @@ import * as main from './worker'
 import { readFile, unlink } from 'node:fs/promises'
 import { ATTACH_DIR, cleanTopics, mergeSuggested, pickControlHome, userMessage } from './worker'
 import { WATCH_KEY, emptyWatch } from './control-watch'
+import { ATTENTION_KEY } from './attention'
+
+test('열린 세션의 새 답변은 인박스로 오고 읽음 뒤에도 업무를 유지하며 자유 입력은 정확히 한 번 전달한다',async()=>{
+  let state='working',message='이전 답변';const sent:string[][]=[]
+  const cli:typeof main.runCli=async args=>{
+    if(args[0]==='agent'&&args[1]==='send'){sent.push(args);return {status:'accepted'}}
+    return args[0]==='worktree'?{result:{worktrees:[{worktreeId:'r::/fictional/inbox',repoId:'r',repo:'Example',path:'/fictional/inbox',displayName:'Open work',workspaceStatus:'in-progress',agents:[{paneKey:'structured-agent-session:inbox',orcaSessionId:'00000000-0000-0000-0000-000000000001',agentType:'codex',state,conversationName:'Planning',lastAssistantMessage:message,since:100,updatedAt:101}]}]}}:{result:{terminals:[]}}
+  }
+  const worker=await mountWorker({default:(orca:any)=>main.default(orca,cli),deactivate:main.deactivate},{host:mockHost({})})
+  try{
+    assert.equal((await worker.request('pod.inbox.view',{}) as any).unread,0)
+    state='idle';message='기획 초안을 준비했습니다. 다음 작업: 화면 흐름을 검토해 주세요.'
+    await worker.request('pod.snapshot',{fresh:true})
+    const notifications=await worker.request('pod.inbox.view',{}) as any
+    assert.equal(notifications.unread,1);assert.equal(notifications.items[0].kind,'reply')
+    assert.ok(worker.posts.some(post=>post.event==='pod.inbox.changed'&&(post.payload as any).invalidated===true))
+    await worker.request('pod.inbox.change',{id:notifications.items[0].id,read:true})
+    const snapshot=await worker.request('pod.snapshot',{}) as any;assert.equal(snapshot.workspaces['r::/fictional/inbox'].status,'in-progress')
+    const input={id:'open-work-message',workspaceId:'r::/fictional/inbox',sessionKey:'structured-agent-session:inbox',text:'기획부터 다시 같이 잡아보자'}
+    assert.equal((await worker.request('pod.session.send',input) as any).status,'accepted')
+    await worker.request('pod.session.send',input);assert.equal(sent.length,1);assert.ok(sent[0].includes('--text='+input.text))
+  }finally{await worker.deactivate()}
+})
+
+test('전체 세션이 이벤트 한도를 넘어도 작은 변경 신호와 조회로 누락 없이 갱신한다',async()=>{
+  const cli:typeof main.runCli=async(args)=>args[0]==='worktree'?{result:{worktrees:[{worktreeId:'r::/fictional/large',repoId:'r',repo:'Example',path:'/fictional/large',displayName:'Large',workspaceStatus:'in-progress',agents:Array.from({length:200},(_,i)=>({paneKey:`structured-agent-session:${i}`,agentType:'codex',state:'working',conversationName:`Session ${i}`,lastAssistantMessage:'X'.repeat(2000),updatedAt:100}))}]}}:{result:{terminals:[]}}
+  const worker=await mountWorker({default:(orca:any)=>main.default(orca,cli),deactivate:main.deactivate},{host:mockHost({})})
+  try{
+    const snapshot=await worker.request('pod.snapshot',{}) as any
+    assert.ok(Buffer.byteLength(JSON.stringify(snapshot))>256*1024)
+    await worker.emit('workspace.changed',{context:null})
+    const deadline=Date.now()+3000
+    while(!worker.posts.some(post=>post.event==='pod.changed')&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,25))
+    const signal=worker.posts.find(post=>post.event==='pod.changed');assert.deepEqual(signal?.payload,{invalidated:true})
+    const refreshed=await worker.request('pod.snapshot',{}) as any
+    assert.equal(refreshed.workspaces['r::/fictional/large'].agents.length,200)
+  }finally{await worker.deactivate()}
+})
+
+test('패널이 없어도 저장한 절대 시각에 호스트 알림을 한 번 보내고 영수증을 보존한다',async()=>{
+  const host=mockHost({results:{'notifications.show':()=>({delivered:true})}})
+  const cli:typeof main.runCli=async(args)=>args[0]==='worktree'?{result:{worktrees:[{worktreeId:'r::/fictional/notify',repoId:'r',repo:'Example',path:'/fictional/notify',displayName:'Notification',workspaceStatus:'in-progress',agents:[]}]}}:{result:{terminals:[]}}
+  const worker=await mountWorker({default:(orca:any)=>main.default(orca,cli),deactivate:main.deactivate},{host})
+  try{
+    const result=await worker.request('pod.reminders.change',{action:'pin',workspaceId:'r::/fictional/notify',sessionKey:null,title:'Fictional test',at:new Date(Date.now()+250).toISOString()}) as any
+    assert.equal(result.upcoming[0].notification.state,'scheduled')
+    const deadline=Date.now()+3000
+    let view:any
+    do{await new Promise(resolve=>setTimeout(resolve,25));view=await worker.request('pod.reminders.view',{})}while(view.items[0]?.notification?.state!=='delivered'&&Date.now()<deadline)
+    assert.equal(view.items[0]?.notification?.state,'delivered')
+    const calls=host.calls.filter(call=>call.method==='notifications.show');assert.equal(calls.length,1);assert.equal((calls[0].params as any).title,'Fictional test')
+    const inbox=await worker.request('pod.inbox.view',{}) as any;assert.equal(inbox.items.length,1);assert.equal(inbox.items[0].kind,'reminder');assert.equal(inbox.items[0].title,'Fictional test')
+    const disabled=await worker.request('pod.reminders.configure',{notificationsEnabled:false}) as any;assert.equal(disabled.notificationsEnabled,false)
+  }finally{await worker.deactivate()}
+})
+
+test('리마인드 저장·미루기·조회는 작업 지시나 완료 변경 없이 직렬화 가능한 DTO를 반환한다',async()=>{
+  const calls:string[][]=[],host=mockHost({})
+  const cli:typeof main.runCli=async(args)=>{calls.push(args);return args[0]==='worktree'?{result:{worktrees:[{worktreeId:'r::/fictional/work',repoId:'r',repo:'Example',path:'/fictional/work',displayName:'Work',workspaceStatus:'in-progress',agents:[{paneKey:'structured-agent-session:a',agentType:'codex',state:'done',conversationName:'Example',lastAssistantMessage:'Known result',updatedAt:Date.now()}]}]}}:{result:{terminals:[]}}}
+  const worker=await mountWorker({default:(orca:any)=>main.default(orca,cli),deactivate:main.deactivate},{host})
+  try{
+    const view=await worker.request('pod.reminders.view',{}) as any
+    assert.equal(view.items.length,1)
+    const saved=await worker.request('pod.reminders.change',{action:'pin',workspaceId:'r::/fictional/work',sessionKey:'structured-agent-session:a',title:'Review this',minutes:60}) as any
+    assert.equal(saved.upcoming.length,1);assert.equal(saved.items.length,0)
+    assert.deepEqual(JSON.parse(JSON.stringify(saved)),saved)
+    const item=saved.upcoming[0],now=await worker.request('pod.reminders.change',{action:'restore',id:item.id,fingerprint:item.fingerprint}) as any
+    assert.equal(now.items.length,1)
+    assert.equal(calls.some(args=>['send','set','launch','create'].includes(args[1])),false)
+    assert.equal(host.calls.some(call=>/agent.launch|terminal.send/.test(call.method)),false)
+  }finally{await worker.deactivate()}
+})
+
+test('집중 목록의 다음·보류는 모델 없이 처리하고 오래된 판단에는 전송하지 않는다',async()=>{
+  const calls:string[][]=[],host=mockHost({})
+  const cli:typeof main.runCli=async(args)=>{
+    calls.push(args)
+    return args[0]==='worktree'?{result:{worktrees:['a','b'].map(id=>({worktreeId:'r::/fictional/'+id,repoId:'r',repo:'Example',path:'/fictional/'+id,displayName:id,workspaceStatus:'in-progress',agents:[{paneKey:'structured-agent-session:'+id,agentType:'codex',state:'waiting',toolName:'AskUserQuestion',toolInput:JSON.stringify({questions:[{question:'Choose '+id+'?',options:[]}]})}]}))}}:{result:{terminals:[]}}
+  }
+  const worker=await mountWorker({default:(orca:any)=>main.default(orca,cli),deactivate:main.deactivate},{host})
+  try {
+    const before=await worker.request('pod.attention.view',{}) as any
+    assert.equal(before.items.length,2)
+    const result=await worker.request('pod.control.send',{text:'다음',scope:{targets:[],attentionId:before.current.id}}) as any
+    assert.equal(result.handled,true);assert.equal(result.sent,false)
+    const next=await worker.request('pod.attention.view',{}) as any
+    assert.notEqual(next.current.id,before.current.id)
+    for(const text of ['다음','이 방향으로 진행해']){
+      let failed=false
+      try{await worker.request('pod.control.send',{text,scope:{targets:[],attentionId:before.current.id}})}catch{failed=true}
+      assert.equal(failed,true)
+    }
+    await worker.request('pod.control.send',{text:'10분 뒤에',scope:{targets:[],attentionId:next.current.id}})
+    const deferred=await worker.request('pod.attention.view',{}) as any
+    assert.equal(deferred.snoozed,1)
+    assert.equal(calls.some(args=>args.includes('send')||args.includes('launch')),false)
+    assert.equal(host.calls.some(call=>/agent.launch|terminal.send|workspace.open/.test(call.method)),false)
+    assert.ok(host.calls.some(call=>call.method==='storage.set'&&(call.params as any)?.key===ATTENTION_KEY))
+  }finally{await worker.deactivate()}
+})
 
 test('개발용 관측기가 호스트 API를 상속해 감싸도 시작과 기록 조회가 동작한다',async()=>{
   const host=mockHost({}),cli:typeof main.runCli=async()=>({result:{worktrees:[],terminals:[]}})

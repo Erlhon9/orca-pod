@@ -1,5 +1,6 @@
 // Pod 패널: 요약 → 지금 움직이는 에이전트 → 디렉토리별 워크스페이스(상태별) / 에이전트 / 그래프.
 import { currentLang, langPersisted, langPref, normalizePref, setLangPref, t, tt, type LangPref } from './i18n'
+import { applyAppearance, readAppearance, type Appearance } from './appearance'
 import type { AgentView, RepoView, Snapshot, TerminalRef, Topic, WorkspaceView } from '../model'
 import { topicPath, topicRoot } from '../model'
 import { WORK_JOURNAL_KEY, WORK_MEMORY_LIMITS, readWorkJournal, readWorkMemory, reviewWork, workFingerprint, type WorkJournal, type WorkMemory } from '../work-memory'
@@ -10,6 +11,7 @@ import type { TopicPlan } from '../topic-plan'
 import { collectTopicScopes, topicScopeIncludes, type TopicScope } from '../topic-scope'
 import { controlDock, readControlPosition, type ControlPosition } from '../control-layout'
 import { createController, type ControlView } from './controller'
+import {createInbox} from './inbox'
 import { createDetail } from './detail'
 import { pendingQuestions, readQuestions } from '../questions'
 import type { ChatItem } from '../transcript'
@@ -41,12 +43,14 @@ import {
 
 declare const orca: any
 
-type View = 'board' | 'agents' | 'graph' | 'dashboard'
+type View = 'focus' | 'board' | 'agents' | 'graph' | 'dashboard'
 type Filter = null | 'working' | 'attention' | 'in-progress' | 'in-review'
 
 const state = {
   snap: null as Snapshot | null,
-  view: 'graph' as View,
+  view: 'focus' as View,
+  appearance: 'system' as Appearance,
+  language: langPref() as LangPref,
   query: '',
   filter: null as Filter,
   /** 숨길 워크스페이스 상태. 기본은 완료만 숨긴다. */
@@ -62,6 +66,8 @@ const state = {
   /** 고른 디렉토리. null 은 전체, undefined 는 아직 고르지 않음(첫 스냅샷에서 가장 바쁜 곳). */
   repo: undefined as string | null | undefined,
   scopeMode: 'repo' as 'repo' | 'topic',
+  focusScope: 'all' as 'all' | 'configured',
+  showReminders: true,
   topicScope: null as string | null,
   controlPosition: 'bottom' as ControlPosition,
   priorityLevel:null as PriorityLevel|null,
@@ -425,7 +431,7 @@ function workspaceMenu(at: { x: number; y: number } | Element, w: WorkspaceView,
     { label: t('Claude 시작'), icon: 'bot', onSelect: () => launchAgent(w, 'claude') },
     { label: t('Codex 시작'), icon: 'bot', onSelect: () => launchAgent(w, 'codex') },
     ...(repo ? [{ label: t('하위 워크스페이스'), icon: 'sub', onSelect: () => createWorkspace(repo, w) }] : []),
-    { label: t('관제에 보내기'), icon: 'sparkle', onSelect: () => controller.insert(w) },
+    { label: t('관제에 보내기'), icon: 'send', onSelect: () => controller.insert(w) },
     { label: t('메모 편집'), icon: 'edit', onSelect: () => editComment(w) },
     ...(w.unread ? [{ label: t('읽음으로 표시'), icon: 'eye', onSelect: () => void call('pod.markRead', { id: w.id }) }] : []),
     ...(w.pr?.url ? [{ label: t(`PR #{number} 열기`, { number: w.pr.number }), icon: 'pr', onSelect: () => openPR(w) }] : []),
@@ -514,7 +520,7 @@ function agentCard(wsId: string, key: string): HTMLElement | null {
   const actions: HTMLElement[] = [
     h('button', { class: 'pill-btn primary', onClick: (ev: Event) => detail.open(w.id, a.key, ev.currentTarget as Element, { host: detailHost() }) }, icon('terminal'), t('작업실')),
     h('button', { class: 'pill-btn', onClick: () => focusAgent(w, a) }, icon('open'), 'Orca'),
-    h('button', { class: 'pill-btn', onClick: () => sendToControl(w, a) }, icon('sparkle'), t('관제에 보내기'))
+    h('button', { class: 'pill-btn', onClick: () => sendToControl(w, a) }, icon('send'), t('관제에 보내기'))
   ]
   if (a.terminal && a.state !== 'done') {
     if (a.state === 'working') {
@@ -604,7 +610,7 @@ function refButton(w: WorkspaceView, a: AgentView): HTMLElement {
         sendToControl(w, a)
       }
     },
-    icon('sparkle')
+    icon('send')
   )
 }
 
@@ -778,11 +784,11 @@ const inScope = (w: WorkspaceView) => state.scopeMode === 'topic'
 const ACTIVE = new Set(['working', 'blocked', 'waiting'])
 
 /** 숨긴 상태여도 에이전트가 작업 중이거나 확인을 기다리면 보인다. 검색 중에는 숨긴 상태도 찾는다. */
-function shown(w: WorkspaceView): boolean {
+function shownStatus(w: WorkspaceView): boolean {
   if (!state.hidden.has(w.status)) return true
-  if (state.query.trim()) return true
   return w.agents.some((a) => ACTIVE.has(a.state))
 }
+const shown=(w:WorkspaceView)=>!!state.query.trim()||shownStatus(w)
 
 function matches(w: WorkspaceView): boolean {
   if (!inScope(w)) return false
@@ -806,9 +812,11 @@ const narrowing = () => state.filter !== null || state.query.trim() !== '' || st
 /* ---------- 상단 ---------- */
 
 const refreshBtn = h('button', { class: 'icon-btn', title: t('새로고침'), onClick: () => void sync(true) }, icon('refresh'))
-const langBtn = h('button', { class: 'pill-btn', title: t('언어'), onClick: () => langMenu() }, t('언어'), ' · ', langPref() === 'auto' ? `${t('자동')} (${currentLang().toUpperCase()})` : currentLang().toUpperCase())
+const settingsBtn = h('button', {class:'icon-btn settings-open',title:t('설정'),'aria-label':t('설정'),onClick:()=>openSettings()},icon('gear'))
+const scopeSummary=h('span',{class:'scope-summary',hidden:true})
 const syncEl = h('span', { class: 'sync' }, h('span', { class: 'dot' }), h('span', { class: 'txt' }, t('연결 중')))
 const viewSeg = h('div', { class: 'seg', role: 'tablist' })
+const mainViews = h('nav', { class: 'main-views', 'aria-label': t('주요 화면') })
 const searchInput = h('input', {
   placeholder: t('검색'),
   onInput: (ev: Event) => {
@@ -826,7 +834,7 @@ const topicManage = h('button',{class:'pill-btn scope-topic-menu',title:t('주�
   const repos=scopedRepo()?snap.repos.filter(repo=>repo.id===scopedRepo()):selected?snap.repos.filter(repo=>selected.includes(repo.id)):snap.repos
   const actions=(repo:RepoView)=>openMenu(topicManage,[
     {section:repo.name},
-    {label:t('자동 분류 제안'),icon:'sparkle',disabled:!controller.canOrganize(),onSelect:()=>extractTopics(repo)},
+    {label:t('자동 분류 제안'),icon:'tag',disabled:!controller.canOrganize(),onSelect:()=>extractTopics(repo)},
     {label:t('주제 편집'),icon:'edit',onSelect:()=>editTopics(repo)}
   ],topicManage,{keyboard:true})
   if (repos.length===1) actions(repos[0])
@@ -1034,6 +1042,7 @@ function statusFilterMenu(): void {
 statusBtn.addEventListener('click', statusFilterMenu)
 
 const VIEWS: { id: View; label: string; icon: string }[] = [
+  { id: 'focus', label: t('집중'), icon: 'target' },
   { id: 'dashboard', label: t('대시보드'), icon: 'board' },
   { id: 'graph', label: t('그래프'), icon: 'graph' },
   { id: 'board', label: t('보드'), icon: 'board' },
@@ -1053,26 +1062,48 @@ function setView(v: View): void {
   renderBody()
 }
 
-/** 언어 설정 메뉴. 고르면 저장한 뒤 그 언어로 화면을 다시 불러온다. */
-function langMenu(): void {
-  const cur = langPref()
-  const item = (value: LangPref, label: string): MenuItem => ({
-    label,
-    icon: cur === value ? 'check' : undefined,
-    onSelect: () => {
-      if (cur === value) return
-      setLangPref(value)
-      void savePrefs().then(() => location.reload())
-    }
-  })
-  openMenu(langBtn, [{ section: t('언어') }, item('auto', t('자동')), item('ko', '한국어'), item('en', 'English')], langBtn) // i18n-skip: 언어 이름은 번역하지 않는다
+function openSettings(): void {
+  renderTop()
+  const row=(label:string,control:HTMLElement,hint?:string)=>h('label',{class:'settings-row'},h('span',null,label,hint?h('small',null,hint):null),control)
+  const select=(key:string,value:string,options:[string,string][],change:(value:string)=>void)=>{
+    const input=h('select',{'data-setting':key},...options.map(([id,label])=>h('option',{value:id},label))) as HTMLSelectElement
+    input.value=value
+    input.addEventListener('change',()=>change(input.value))
+    return input
+  }
+  const locked=progress.isHistory()||!!dashboard.history()&&state.view==='dashboard'
+  const grouping=select('groupBy',state.groupBy,[['topic',t('주제별')],['status',t('상태별')]],value=>{state.groupBy=value as 'topic'|'status';void savePrefs();renderBody()})
+  grouping.disabled=locked
+  openSheet({title:t('설정'),className:'settings-page',footerHint:false,submitLabel:t('닫기'),onSubmit:()=>{},body:[
+    h('section',{class:'settings-section'},h('h3',null,t('화면')),
+      row(t('테마'),select('appearance',state.appearance,[['system',t('시스템 설정')],['dark',t('다크')],['light',t('라이트')]],value=>{state.appearance=readAppearance(value);applyAppearance(state.appearance);void savePrefs()})),
+      row(t('언어'),select('language',state.language,[['auto',t('자동')],['ko','한국어'],['en','English']],value=>{state.language=normalizePref(value);void savePrefs()}),t('패널을 다시 불러올 때 적용')), // i18n-skip: language names
+      h('div',{class:'settings-field'},h('span',null,t('기본 화면')),h('div',{class:'toolbar settings-views'},viewSeg)),dashboard.settings()),
+    h('section',{class:'settings-section'},h('h3',null,t('작업 범위')),
+      row(t('이어갈 일 리마인드'),select('showReminders',state.showReminders?'on':'off',[['on',t('표시')],['off',t('숨김')]],value=>{state.showReminders=value==='on';void savePrefs();controller.update();controller.observeAttention()})),
+      row(t('집중에 표시할 세션'),select('focusScope',state.focusScope,[['all',t('전체 세션')],['configured',t('아래 범위와 상태 적용')]],value=>{state.focusScope=value==='configured'?'configured':'all';void savePrefs();renderTop();renderBody();controller.refreshAttentionScope();controller.update()})),
+      scopeBar,row(t('묶는 기준'),grouping),row(t('보일 상태'),statusBtn),
+      h('small',{class:'settings-note'},t('진행 중이거나 응답을 기다리는 세션은 숨긴 상태에서도 표시'))),
+    controller.reminderSettings(),
+    h('section',{class:'settings-section'},h('h3',null,t('관제')),
+      row(t('관제 위치'),select('controlPosition',state.controlPosition,[['bottom',t('아래쪽')],['right',t('오른쪽')],['left',t('왼쪽')],['auto',t('자동')]],value=>{state.controlPosition=readControlPosition(value);void savePrefs();applyControlLayout();controller.update()})),
+      controller.settings()),
+    h('div',{class:'settings-save-state'},h('p',{class:'settings-save-error settings-preferences-error',role:'alert'},preferencesError),h('button',{class:'pill-btn settings-retry',type:'button',hidden:!preferencesError,onClick:()=>void savePrefs()},t('다시 저장'))),
+    h('div',{class:'settings-utilities'},refreshBtn)
+  ]})
 }
 
 let viewSegmentKey=''
 function renderTop(): void {
+  document.getElementById('app')?.classList.toggle('focus-view',state.view==='focus')
   const snap = state.snap
+  const scopeName=state.scopeMode==='topic'&&state.topicScope&&snap?collectTopicScopes(snap,()=>true).find(scope=>scope.key===state.topicScope)?.path.join(' / '):state.scopeMode==='repo'&&state.repo?snap?.repos.find(repo=>repo.id===state.repo)?.name:null
+  const allFocus=state.view==='focus'&&state.focusScope==='all'
+  scopeSummary.textContent=allFocus?t('전체 세션'):scopeName?t('범위: {name}',{name:scopeName}):''
+  scopeSummary.hidden=!allFocus&&!scopeName
   const stale = state.lastSync && Date.now() - state.lastSync > 20_000
   syncEl.className = `sync${state.error ? ' err' : stale ? ' stale' : ''}`
+  syncEl.hidden=!state.error&&!stale&&!!state.lastSync
   ;(syncEl.querySelector('.txt') as HTMLElement).textContent = state.error
     ? t('연결 끊김')
     : state.lastSync
@@ -1081,6 +1112,8 @@ function renderTop(): void {
 
   const nextViewSegmentKey=state.view+'|'+progress.isHistory()+'|'+currentLang()
   if(nextViewSegmentKey!==viewSegmentKey){
+  mainViews.replaceChildren(...VIEWS.filter(v=>v.id==='focus'||v.id==='graph').map(v=>
+    h('button',{type:'button',class:state.view===v.id?'on':'','data-view':v.id,'aria-pressed':String(state.view===v.id),disabled:progress.isHistory()&&v.id!=='graph',onClick:()=>setView(v.id)},icon(v.icon),v.label)))
   viewSeg.replaceChildren(
     ...VIEWS.map((v) =>
       h('button', { class: state.view === v.id ? 'on' : '',disabled:progress.isHistory()&&v.id!=='graph', role: 'tab', 'aria-selected': String(state.view === v.id), onClick: () => setView(v.id) }, icon(v.icon), v.label)
@@ -1326,8 +1359,7 @@ function repoSection(repo: RepoView, snap: Snapshot): HTMLElement | null {
             `${statusLabel(st)} ${counts.get(st)}`
           )
         )
-    ),
-    open ? repoTools(repo) : null
+    )
   )
 
   const section = h('section', { class: `repo${open ? ' open' : ''}` }, head)
@@ -1370,59 +1402,6 @@ function repoSection(repo: RepoView, snap: Snapshot): HTMLElement | null {
 }
 
 /* ---------- 주제 ---------- */
-
-function repoTools(repo: RepoView): HTMLElement {
-  const seg = h(
-    'div',
-    { class: 'seg sm', onClick: (ev: Event) => ev.stopPropagation() },
-    (['status', 'topic'] as const).map((g) =>
-      h(
-        'button',
-        {
-          class: state.groupBy === g ? 'on' : '',
-          onClick: () => {
-            state.groupBy = g
-            savePrefs()
-            renderBody()
-          }
-        },
-        g === 'status' ? t('상태별') : t('주제별')
-      )
-    )
-  )
-  const tools: (HTMLElement | null)[] = [seg, h('span', { class: 'spacer' })]
-  if (state.groupBy === 'topic') {
-    const busy = controller.busy()
-    tools.push(
-      h(
-        'button',
-        {
-          class: `mini-btn${busy ? ' busy' : ''}`,
-          title: t('관제에서 주제를 정리합니다'),
-          onClick: (ev: Event) => {
-            ev.stopPropagation()
-            extractTopics(repo)
-          }
-        },
-        icon('sparkle'),
-        busy ? t('주제 뽑는 중…') : t('관제로 주제 정리')
-      ),
-      h(
-        'button',
-        {
-          class: 'mini-btn',
-          onClick: (ev: Event) => {
-            ev.stopPropagation()
-            editTopics(repo)
-          }
-        },
-        icon('edit'),
-        t('편집')
-      )
-    )
-  }
-  return h('div', { class: 'repo-tools', onClick: (ev: Event) => ev.stopPropagation() }, tools)
-}
 
 function extractTopics(repo: RepoView): void {
   void controller.organize(repo.id)
@@ -1534,7 +1513,7 @@ function topicGroups(repo: RepoView, ids: string[], snap: Snapshot): HTMLElement
         h(
           'div',
           { class: 'row' },
-          h('button', { class: 'pill-btn primary', disabled: busy, onClick: () => extractTopics(repo) }, icon('sparkle'), busy ? t('뽑는 중…') : t('관제로 주제 정리')),
+          h('button', { class: 'pill-btn primary', disabled: busy, onClick: () => extractTopics(repo) }, icon('tag'), busy ? t('뽑는 중…') : t('관제로 주제 정리')),
           h('button', { class: 'pill-btn', onClick: () => editTopics(repo) }, icon('edit'), t('직접 만들기'))
         )
       )
@@ -1846,13 +1825,10 @@ const controller = createController({
   priority:priorityOf,
   editPriority,
   reviewTopics: reviewTopicPlan,
-  dockPosition: () => state.controlPosition,
-  setDockPosition: position => {
-    state.controlPosition=position
-    void savePrefs()
-    applyControlLayout()
-    controller.update()
-  },
+  openSettings,
+  includesFocusWorkspace:(id,allowMissing=false)=>{const current=ws(id);return current?state.focusScope==='all'||inScope(current)&&shownStatus(current)&&(!state.priorityLevel||priorityOf(current)?.level===state.priorityLevel):allowMissing&&state.focusScope==='all'},
+  showReminders:()=>state.showReminders,
+  attentionChanged:value=>inbox.receiveAttention(value),
   source: (w, a) => {
     controller.el.classList.remove('reading')
     workspaceShell.classList.remove('control-full')
@@ -1864,6 +1840,11 @@ const controller = createController({
     workspaceShell.classList.toggle('control-full', controller.el.classList.contains('reading'))
     applyControlLayout()
   }
+})
+
+const inbox=createInbox({call,snapshot:()=>state.snap,
+ select:(id,key)=>{const w=ws(id);if(!w||key&&!w.agents.some(a=>a.key===key)){toast(t('선택한 대상을 찾을 수 없어요. 다시 선택해 주세요.'),'err');return}state.view='focus';state.focusScope='all';void savePrefs();renderTop();renderBody();controller.focusWork({workspaceId:id,sessionKey:key});controller.focus()},
+ source:item=>{const w=ws(item.workspaceId);if(w)detail.open(w.id,item.sessionKey??undefined,undefined,{host:detailHost()})}
 })
 
 /* ---------- 본문: 그래프 ---------- */
@@ -1888,11 +1869,6 @@ const graph = createGraph({
   closeTabs: (handles) => closeTabs(null, handles),
   menuWorkspace: (at, w, owner) => workspaceMenu(at, w, owner),
   groupBy: () => state.groupBy,
-  setGroupBy: (v) => {
-    state.groupBy = v
-    savePrefs()
-    renderBody()
-  },
   sectionState: (key) => progress.isHistory()?historySections[key]??state.graphSections[key]:state.graphSections[key],
   setSectionState: (keys, v) => {
     const sections=progress.isHistory()?historySections:state.graphSections
@@ -1953,8 +1929,10 @@ const dashboard=createDashboard({
 
 const workspaceShell = h('main', { class: 'workspace-shell control-collapsed' })
 function applyControlLayout(): void {
+  const open=controller.el.classList.contains('open')
+  workspaceShell.classList.toggle('control-collapsed',!open)
   workspaceShell.dataset.controlPosition=state.controlPosition
-  workspaceShell.dataset.controlDock=controlDock(state.controlPosition,workspaceShell.clientWidth,state.view==='graph',controller.el.classList.contains('open'))
+  workspaceShell.dataset.controlDock=controlDock(state.controlPosition,workspaceShell.clientWidth,state.view==='graph',open)
 }
 const controlSizeObserver=new ResizeObserver(applyControlLayout)
 const stage = h('div', { class: 'graph-stage', style: { position: 'relative', width: '100%', height: '100%' } })
@@ -1984,10 +1962,13 @@ function renderGraph(snap: Snapshot): void {
 function renderBody(): void {
   const snap = state.snap
   dashboard.setVisible(state.view==='dashboard')
+  controller.setFocusMode(state.view==='focus')
+  controller.refreshAttentionScope()
   controller.update()
   progress.update()
   body.classList.toggle('graph-mode', state.view === 'graph')
   workspaceShell.classList.toggle('graph-workspace', state.view === 'graph')
+  workspaceShell.classList.toggle('focus-workspace', state.view === 'focus')
   applyControlLayout()
   if (!snap) {
     body.replaceChildren(
@@ -2005,6 +1986,10 @@ function renderBody(): void {
   if (state.view === 'graph') {
     if (stage.parentElement !== body) body.replaceChildren(stage)
     renderGraph(snap)
+    return
+  }
+  if (state.view === 'focus') {
+    body.replaceChildren(h('div',{class:'focus-stage','aria-label':t('집중') }))
     return
   }
   const scroll = body.scrollTop
@@ -2027,9 +2012,12 @@ function tick(): void {
 
 /* ---------- 설정 저장 ---------- */
 
+let preferenceWrite:Promise<unknown>=Promise.resolve()
+let preferencesError=''
 function savePrefs(): Promise<void> {
   const prefs = {
-    lang: langPref(),
+    lang: state.language,
+    appearance: state.appearance,
     view: state.view,
     hidden: [...state.hidden],
     collapsedRepos: [...state.collapsedRepos],
@@ -2037,20 +2025,40 @@ function savePrefs(): Promise<void> {
     closedGroups: [...state.closedGroups],
     repo: state.repo ?? null,
     scopeMode: state.scopeMode,
+    focusScope: state.focusScope,
+    showReminders: state.showReminders,
     topicScope: state.topicScope,
     controlPosition: state.controlPosition,
     priorityLevel:state.priorityLevel,
     groupBy: state.groupBy,
-    graphSections: state.graphSections,
-    graphPositions: state.graphPositions
+    graphSections: {...state.graphSections},
+    graphPositions: Object.fromEntries(Object.entries(state.graphPositions).map(([key,point])=>[key,{...point}]))
   }
-  return Promise.resolve(orca.storage?.set?.(PREFS_KEY, prefs)).then(() => undefined, () => undefined)
+  const write=preferenceWrite.catch(()=>{}).then(()=>{
+    if(!orca.storage?.set)throw new Error('storage unavailable')
+    return orca.storage.set(PREFS_KEY,prefs)
+  })
+  preferenceWrite=write
+  return write.then(() => {
+    preferencesError=''
+    const error=document.querySelector('.settings-preferences-error');if(error)error.textContent=''
+    document.querySelector('.settings-retry')?.setAttribute('hidden','')
+  }, () => {
+    const message=t('설정을 저장하지 못했습니다.')
+    preferencesError=message
+    const error=document.querySelector('.settings-preferences-error');if(error)error.textContent=message
+    else toast(message,'err')
+    document.querySelector('.settings-retry')?.removeAttribute('hidden')
+  })
 }
 
 async function loadPrefs(): Promise<void> {
   try {
     const p = await orca.storage?.get?.(PREFS_KEY)
     if (!p || typeof p !== 'object') return
+    state.language=normalizePref(p.lang)
+    state.appearance=readAppearance(p.appearance)
+    applyAppearance(state.appearance)
     // 저장된 언어가 지금 화면 언어와 다르면 그 언어로 다시 불러온다(다시 읽혀야만 — 저장이 안 되면 무한 반복하므로 건너뜀).
     if (p.lang !== undefined && normalizePref(p.lang) !== langPref()) {
       setLangPref(p.lang)
@@ -2059,13 +2067,15 @@ async function loadPrefs(): Promise<void> {
         return
       }
     }
-    if (p.view === 'board' || p.view === 'agents' || p.view === 'graph' || p.view === 'dashboard') state.view = p.view
+    if (p.view === 'focus' || p.view === 'board' || p.view === 'agents' || p.view === 'graph' || p.view === 'dashboard') state.view = p.view
     if (Array.isArray(p.hidden)) state.hidden = new Set(p.hidden.filter((x: unknown) => typeof x === 'string'))
     state.collapsedRepos = new Set(Array.isArray(p.collapsedRepos) ? p.collapsedRepos : [])
     state.openGroups = new Set(Array.isArray(p.openGroups) ? p.openGroups : [])
     state.closedGroups = new Set(Array.isArray(p.closedGroups) ? p.closedGroups : [])
     if (typeof p.repo === 'string' || p.repo === null) state.repo = p.repo
     if (p.scopeMode === 'repo' || p.scopeMode === 'topic') state.scopeMode = p.scopeMode
+    if (p.focusScope === 'all' || p.focusScope === 'configured') state.focusScope = p.focusScope
+    if (typeof p.showReminders === 'boolean') state.showReminders = p.showReminders
     if (typeof p.topicScope === 'string' && p.topicScope.length <= 2000) state.topicScope = p.topicScope
     state.controlPosition=readControlPosition(p.controlPosition)
     state.priorityLevel=['P0','P1','P2'].includes(p.priorityLevel)?p.priorityLevel:null
@@ -2085,9 +2095,9 @@ function mount(): void {
   const top = h(
     'header',
     { class: 'top' },
-    h('div', { class: 'brand' }, h('span', { class: 'mark' }), h('h1', null, 'Pod'), syncEl, h('span', { class: 'spacer' }),langBtn, refreshBtn),
-    h('div', { class: 'toolbar' }, viewSeg, h('label', { class: 'search' }, icon('search'), searchInput, h('kbd', null, '/')), statusBtn),
-    scopeBar
+    h('div', { class: 'brand' }, h('h1', null, 'Pod'), mainViews, h('span', { class: 'spacer' }),syncEl,inbox.button,settingsBtn),
+    scopeSummary,
+    h('div', { class: 'toolbar' }, h('label', { class: 'search' }, icon('search'), searchInput, h('kbd', null, '/')))
   )
   const app = document.getElementById('app')!
   workspaceShell.replaceChildren(body, controller.el)
@@ -2122,6 +2132,8 @@ function mount(): void {
 }
 
 async function start(): Promise<void> {
+  applyAppearance(state.appearance)
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(state.appearance==='system')applyAppearance(state.appearance)})
   mount()
   await Promise.all([loadPrefs(),loadPriorities(), (async () => {
     try { journal = readWorkJournal(await orca.storage?.get?.(WORK_JOURNAL_KEY)) }
@@ -2129,15 +2141,26 @@ async function start(): Promise<void> {
   })()])
   renderTop()
   renderBody()
-  orca.plugin?.on?.('pod.changed', (snap: Snapshot) => receive(snap))
+  orca.plugin?.on?.('pod.changed', (value: Snapshot|{invalidated:true}) => {
+    if('invalidated' in value)void sync()
+    else receive(value)
+  })
   orca.plugin?.on?.('pod.control.view', (v: ControlView) => controller.receive(v))
+  orca.plugin?.on?.('pod.attention.changed', (v: Parameters<typeof controller.receiveAttention>[0]|{invalidated:true}) => {
+    if('invalidated' in v)controller.observeAttention()
+    else controller.receiveAttention(v)
+  })
+  orca.plugin?.on?.('pod.inbox.changed',()=>void inbox.refresh())
+  orca.plugin?.on?.('pod.reminders.changed', (v: Parameters<typeof controller.receiveReminders>[0]) => controller.receiveReminders(v))
   orca.plugin?.on?.('pod.progress.changed',()=>{void progress.refresh();dashboard.invalidate()})
   orca.plugin?.on?.('pod.priority.changed',()=>void loadPriorities().then(()=>{renderTop();renderBody()}))
   await sync(true)
   controller.observeWatch()
+  controller.observeAttention()
+  void inbox.refresh()
   // 이벤트가 오지 않는 변화(도구 호출, 메시지)를 위해 화면이 보일 때만 주기적으로 맞춘다.
   window.setInterval(() => {
-    if (document.visibilityState === 'visible') {void sync();controller.observeWatch();dashboard.tick()}
+    if (document.visibilityState === 'visible') {void sync();controller.observeWatch();controller.observeAttention();dashboard.tick()}
   }, 4000)
   window.setInterval(tick, 10_000)
 }

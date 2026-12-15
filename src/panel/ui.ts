@@ -57,7 +57,10 @@ export function s(tag: string, props: Props = null, ...children: Child[]): SVGEl
 }
 
 const PATHS: Record<string, string> = {
+  target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
+  activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
   flag: '<path d="M5 21V4m0 0c4-3 7 3 14 0v10c-7 3-10-3-14 0"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
   book: '<path d="M12 5c-3-2-7-2-10-1v15c3-1 7-1 10 1 3-2 7-2 10-1V4c-3-1-7-1-10 1zm0 0v15"/>',
   refresh:
     '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
@@ -78,6 +81,7 @@ const PATHS: Record<string, string> = {
   bot: '<rect x="4" y="8" width="16" height="12" rx="3.5"/><path d="M12 4v4M9 13.5v1M15 13.5v1"/>',
   terminal: '<path d="m4 17 6-5-6-5M12 19h8"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   folder: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/>',
   fit: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
@@ -100,7 +104,7 @@ const PATHS: Record<string, string> = {
   sparkle: '<path d="M12 3.5 13.7 9 19 10.5 13.7 12 12 17.5 10.3 12 5 10.5 10.3 9z"/><path d="M19 3v4M17 5h4"/>',
   back: '<path d="M15 18 9 12l6-6"/>',
   tag: '<path d="M3 12V4.5A1.5 1.5 0 0 1 4.5 3H12l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.3"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+  gear: '<path d="M10 2h4l.5 2.5 1.6.7 2.1-1.4 2 2-1.4 2.1.7 1.6 2.5.5v4l-2.5.5-.7 1.6 1.4 2.1-2 2-2.1-1.4-1.6.7L14 22h-4l-.5-2.5-1.6-.7-2.1 1.4-2-2 1.4-2.1-.7-1.6L2 14v-4l2.5-.5.7-1.6-1.4-2.1 2-2 2.1 1.4 1.6-.7Z"/><circle cx="12" cy="12" r="3.2"/>',
   broom: '<path d="M19 3 12 10"/><path d="M8.5 9.5 14.5 15.5 11 21H4l-1-7z"/><path d="M6.5 14.5 9 17"/>',
   fold: '<path d="m7 20 5-5 5 5M7 4l5 5 5-5"/>',
   unfold: '<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>',

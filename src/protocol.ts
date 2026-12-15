@@ -4,6 +4,8 @@ import type { Conversation } from './conversation'
 import type { ControlView } from './runtime'
 import type { ControlProvider } from './relay'
 import type { ControlAgentOption } from './control-agents'
+import type { AttentionView } from './attention'
+import type { ReminderView } from './reminders'
 
 export {}
 
@@ -14,7 +16,12 @@ declare module 'orca' {
     'pod.language': { input: {}; output: { default: 'en'; preference: string } }
     'pod.control.view': { input: undefined | {}; output: ControlView & { provider: ControlProvider } }
     'pod.control.provider': { input: { provider: ControlProvider }; output: ControlView & { provider: ControlProvider } }
-    'pod.control.send': { input: { text?: string; images?: { type: string; data: string }[] }; output: { sent: true } }
+    'pod.control.send': { input: { text?: string; images?: { type: string; data: string }[]; scope?: unknown }; output: { sent: true } | { sent: false; handled: true } }
+    'pod.attention.view': { input: {}; output: AttentionView }
+    'pod.reminders.view': { input: {}; output: ReminderView }
+    'pod.reminders.change': { input: unknown; output: ReminderView }
+    'pod.reminders.configure': { input:{notificationsEnabled:boolean}; output:ReminderView }
+    'pod.attention.change': { input: { id:string; action:'next'|'snooze'|'dismiss'|'restore'; minutes?:number }; output: AttentionView }
     'pod.control.stop': { input: {}; output: { stopped: true } }
     'pod.control.reset': { input: {}; output: { reset: true } }
     /** 전체 워크스페이스·에이전트 스냅샷. fresh 면 캐시를 건너뛴다. */
@@ -44,7 +51,9 @@ declare module 'orca' {
     'pod.suggestTopics': { input: { repoId: string }; output: { topics: number; assigned: number } }
   }
   interface PluginPanelEvents {
-    /** 에이전트·워크스페이스 이벤트 뒤 새 스냅샷. */
-    'pod.changed': Snapshot
+    /** 변경 신호를 받으면 pod.snapshot으로 조회한다. 이전 패널의 전체 스냅샷도 수용한다. */
+    'pod.changed': Snapshot|{invalidated:true}
+    'pod.attention.changed': AttentionView
+    'pod.reminders.changed': ReminderView
   }
 }

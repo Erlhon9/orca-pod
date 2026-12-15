@@ -204,3 +204,11 @@ test('대화창 세션: 정상으로 끝난 최근 것은 대기, 중단됐거�
   assert.equal(normalizeAgent({ ...base, interrupted: true, mainAgent: { state: 'done', outcome: 'cancellation' } }, m, now).state, 'done')
   assert.equal(normalizeAgent({ ...base, updatedAt: now - 30 * 86400_000 }, m, now).state, 'done')
 })
+
+test('채팅 전송 주소는 Orca 세션 ID만 유지하고 provider paneKey는 주소로 바꾸지 않는다',()=>{
+  const id='3540ecf3-47c3-4876-b825-81bf5d6b3595'
+  assert.equal(normalizeAgent({paneKey:'structured-agent-session-claude_provider',orcaSessionId:id},new Map()).orcaSessionId,id)
+  assert.equal(normalizeAgent({paneKey:'structured-agent-session-claude_'+id},new Map()).orcaSessionId,null)
+  assert.equal(normalizeAgent({paneKey:'structured-agent-session-claude_provider',orcaSessionId:'--all'},new Map()).orcaSessionId,null)
+  assert.equal(normalizeAgent({paneKey:'terminal:leaf',orcaSessionId:id},new Map()).orcaSessionId,id)
+})

@@ -9,6 +9,9 @@ test('256KB를 넘는 관제 기록을 무손실 저장하고 기존 일반 JSON
   await storage.set('pod.control-turns.v1',turns)
   assert.deepEqual(await storage.get('pod.control-turns.v1'),turns)
   assert.ok(Buffer.byteLength(JSON.stringify(data.get('pod.control-turns.v1')))<262144)
+  await storage.set('pod.attention.v1',{items:turns})
+  assert.deepEqual(await storage.get('pod.attention.v1'),{items:turns})
+  assert.equal(data.get('pod.attention.v1').format,'pod.gzip-json.v1')
   const memo={note:'사람이 작성한 메모 '.repeat(3000)}
   await storage.set('pod.work-journal.v1',memo)
   assert.deepEqual(data.get('pod.work-journal.v1'),memo)

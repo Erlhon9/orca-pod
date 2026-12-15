@@ -226,6 +226,8 @@ document.addEventListener(
 
 export interface SheetOptions {
   title: string
+  className?: string
+  footerHint?: boolean
   sub?: string
   body: HTMLElement[]
   submitLabel: string
@@ -247,16 +249,16 @@ export function openSheet(opts: SheetOptions): () => void {
     opts.submitLabel
   ) as HTMLButtonElement
   const form = h(
-    'form',
-    { class: 'sheet' },
-    h('h2', null, opts.title),
+    opts.className==='settings-page'?'section':'form',
+    { class: `sheet${opts.className ? ' '+opts.className : ''}`, role:'dialog', 'aria-modal':'true', 'aria-label':opts.title },
+    h('h2', {tabindex:'-1'}, opts.title),
     opts.sub ? h('div', { class: 'sub' }, opts.sub) : null,
     opts.body,
     h(
       'div',
       { class: 'sheet-actions' },
-      h('span', { class: 'hint' }, h('kbd', null, '⌘'), ' ', h('kbd', null, 'Enter'), t(' 실행 · '), h('kbd', null, 'Esc'), t(' 닫기')),
-      h('button', { class: 'pill-btn', type: 'button', onClick: () => close() }, t('취소')),
+      opts.footerHint===false ? h('span',{class:'spacer'}) : h('span', { class: 'hint' }, h('kbd', null, '⌘'), ' ', h('kbd', null, 'Enter'), t(' 실행 · '), h('kbd', null, 'Esc'), t(' 닫기')),
+      opts.footerHint===false ? null : h('button', { class: 'pill-btn', type: 'button', onClick: () => close() }, t('취소')),
       submit
     )
   ) as HTMLFormElement
@@ -284,25 +286,41 @@ export function openSheet(opts: SheetOptions): () => void {
       busy = false
     }
   }
+  if(opts.className==='settings-page') {
+    submit.type='button'
+    submit.addEventListener('click',()=>void run())
+  }
   form.addEventListener('submit', (ev) => {
     ev.preventDefault()
     void run()
   })
   form.addEventListener('keydown', (ev) => {
+    if(ev.key==='Tab') {
+      const controls=[...form.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),summary,[tabindex="0"]')].filter(el=>{
+        if(el.closest('[hidden]'))return false
+        const collapsed=el.closest('details:not([open])')
+        return !collapsed||collapsed.querySelector('summary')===el
+      })
+      const first=controls[0],last=controls.at(-1)
+      if(ev.shiftKey&&(document.activeElement===first||!form.contains(document.activeElement)||document.activeElement?.tagName==='H2')){ev.preventDefault();last?.focus()}
+      else if(!ev.shiftKey&&document.activeElement===last){ev.preventDefault();first?.focus()}
+    }
     if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault()
       void run()
     }
   })
 
+  const previousFocus=document.activeElement as HTMLElement|null
   function close(): void {
     scrim.remove()
     if (sheetClose === close) sheetClose = null
+    if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true})
   }
   sheetClose = close
   document.body.append(scrim)
   sync()
-  queueMicrotask(() => (form.querySelector('textarea, input') as HTMLElement | null)?.focus())
+  queueMicrotask(() => (form.querySelector(opts.className==='settings-page'?'h2':'textarea, input, select, button') as HTMLElement | null)?.focus())
   return close
 }
 
@@ -324,8 +342,8 @@ export function toast(message: string, kind: 'ok' | 'err' = 'ok'): void {
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape') return
   const handled = sheetClose !== null || menuEl !== null || card.classList.contains('show')
-  if (sheetClose) sheetClose()
-  else if (menuEl) closeMenu(true)
+  if (menuEl) closeMenu(true)
+  else if (sheetClose) sheetClose()
   else hideNow()
   // 떠 있는 것을 닫았으면 상세 화면까지 닫히지 않게 여기서 멈춘다.
   if (handled) ev.stopImmediatePropagation()

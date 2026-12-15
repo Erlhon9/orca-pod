@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.7.0
+
+Released 2026-12-15. Pod now brings unfinished work, direct session input, and important updates into one place.
+
+### Focus and continuing work
+
+- Keep Focus and Graph one click apart. New installations start in Focus; existing view and Control placement preferences are preserved.
+- Show one unfinished task with its latest request, Markdown reply, and next-step suggestion. Keep idle and ended sessions open until their workspace is explicitly completed. Next task browses without completing or dismissing work.
+- Write a plan, question, or instruction directly to the exact session. Keep each session's draft and attachments separate from general Control, including across view changes and incoming updates.
+- Keep running agents in a compact connected branch and all sessions in an expandable list. Include other repositories and multiple sessions per workspace by default; completed work remains available in a folded archive.
+- Use Organize work to prepare an editable Control prompt covering all unfinished work, including sessions without pending questions.
+
+### Inbox and reminders
+
+- Add an always-visible Inbox entry with an unread count in Focus and Graph. Collect finalized replies, session endings, observed PR check and merge changes, explicit workspace completion, and scheduled reminders; keep native requests easy to find.
+- Group streaming reply updates, preserve read state, and start from a baseline instead of presenting old replies as new notifications. Reading an alert never completes its task.
+- Schedule reminders through Control, such as “Remind me about this session in 30 minutes.” Save deadlines, support rescheduling/cancellation, and notify while the panel is closed if Orca is running and awake. Overdue reminders are handled after restart or wake; uncertain deliveries require an explicit retry.
+- Add Scheduled notifications in Settings. Existing panel-only reminders remain silent until explicitly scheduled.
+
+### A quieter interface
+
+- Move language, theme, default view, repository/topic scope, visible statuses, grouping, and Control preferences into Settings.
+- Add System, Dark, and Light appearance; use flatter surfaces, tighter corners, quieter shadows, and readable Markdown.
+- Anchor the Focus input outside scrolling work. Combine conversations and briefings in one History view, keep only a compact recent response above the composer, and remove the graph's empty legend and oversized lower Control area.
+- Preserve input, selection, expansion state, and reading position across updates. Keep keyboard navigation and narrow-panel controls usable.
+
+### Reliability and compatibility
+
+- Validate the current session address before delivery. Persist send claims, preserve uncertain drafts, and prevent the same request or attachment retry from sending twice. Native permissions and structured questions remain in their original session.
+- Read and resume supported native chats through verified Orca session addresses. Add on-demand conversation search with exact workspace boundaries and explicit coverage status.
+- Keep session updates within Orca's event-size limit and fetch full snapshots without losing sessions. Retain bounded, compressed worker records and read-only scope isolation.
+- Require Orca **1.4.309 or later**. This release adds **desktop notification permission** (notifications:show) for scheduled reminders. It does not install an OS background service or add remote telemetry.
+
+PR check/merge observations and agent reports do not establish deployment success. Conditional deployment monitoring and automatic follow-up execution are not included.
+
 ## 0.6.1
 
 - Recover work-history collection when the plugin reaches Orca's storage-key limit. Consolidate existing pages without dropping recorded evidence, and retain readable history if consolidation is interrupted.

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { topicPath, type Snapshot } from './model'
 import { isControlProvider } from './control-agents'
-import { CODEX_CONTROL_PROMPT, RELAY_TOOLS } from './relay'
+import { CODEX_CONTROL_PROMPT, RELAY_TOOLS, orcaSessionAddress } from './relay'
 
 export const CONTROL_DIR = join(tmpdir(), 'pod-control')
 export const CONTROL_TITLE = '관제'
@@ -45,7 +45,7 @@ export function controlMap(snap: Snapshot, self: string | null = null): ControlM
         status: w.status,
         sessions: live.map((a) => ({
           key: a.key,
-          address: a.surface === 'chat' && a.key.startsWith('structured-agent-session-') ? `orca_session_id:${a.key.slice('structured-agent-session-'.length).split(':')[0]}` : null,
+          address: orcaSessionAddress(a),
           title: a.title,
           type: a.type,
           state: a.state,

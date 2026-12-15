@@ -7,6 +7,8 @@ import { Window } from 'happy-dom';
 import { WORK_JOURNAL_KEY, readWorkJournal, readWorkMemory } from './work-memory';
 import { ProgressRepository } from './progress';
 import { PriorityRepository } from './work-priority';
+import { ReminderRepository, REMINDERS_KEY } from './reminders';
+import { InboxRepository } from './inbox';
 import { dashboardQuery, paginateDashboard } from './dashboard';
 const panelCode = execFileSync('bun', ['build', 'src/panel/app.ts', '--target=browser'], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
 const w = {
@@ -30,20 +32,32 @@ async function fixture(lang = 'en', initial = {}, initialSnapshot = snapshot()) 
     const window = new Window({ url: 'https://pod-fixture.invalid', settings: { enableJavaScriptEvaluation: true, disableCSSFileLoading: true, disableJavaScriptFileLoading: true } });
     window.document.body.innerHTML = '<div id="app"></div>';
     window.localStorage.setItem('pod.lang', lang);
+    if(initial['mock-dock-open'])window.localStorage.setItem('pod.dock.open','1');
     // 자동 폴링을 돌리지 않고 테스트가 명시적으로 새 스냅샷을 전달한다.
     window.setInterval = (() => 0);
     window.HTMLCanvasElement.prototype.getContext = () => ({ measureText: text => ({ width: String(text).length * 6.5 }) });
     const events = new Map();
     const stored = structuredClone(initial);
+    // Legacy flow assertions use the pre-0.7 graph surface explicitly; a blank real install defaults to Focus.
+    if (!initial['mock-new-user']) {
+        if (!stored['pod.prefs']) stored['pod.prefs'] = { view: 'graph', repo: w.repoId, lang };
+        else if (!['focus','board','agents','graph','dashboard'].includes(stored['pod.prefs'].view)) stored['pod.prefs'].view = 'graph';
+    }
+    let attention = structuredClone(initial['mock-attention'] || { current: null, items: [], snoozed: 0, recent: [] });
     const progress=new ProgressRepository({get:async key=>structuredClone(stored[key]),set:async(key,value)=>{if(failSave)throw new Error('fictional storage failure');stored[key]=structuredClone(value)}});
     const calls = [];
     const priorities=new PriorityRepository({get:async key=>structuredClone(stored[key]),set:async(key,value)=>{if(failSave)throw new Error("fictional failure");stored[key]=structuredClone(value)}});
     let failSave = false;
+    const reminders=new ReminderRepository({get:async key=>structuredClone(stored[key]),set:async(key,value)=>{if(failSave)throw new Error('fictional storage failure');stored[key]=structuredClone(value)}});
+    const inbox=new InboxRepository({get:async key=>structuredClone(stored[key]),set:async(key,value)=>{if(failSave)throw new Error('fictional storage failure');stored[key]=structuredClone(value)}});
     let failTopicApply = false;
+    let failProvider = false;
     let releaseAgents;
     let pendingSend;
     let holdSend = false;
     let rejectSend;
+    let sessionReceipt = 'accepted';
+    let savedImages = 0;
     const controlView = {provider:'claude',items:[],live:'',busy:false,since:0,sessionId:null,error:null,turns:initial['pod.control-turns.v1'] || [],watch:initial['mock-watch'] || {settings:{intervalMinutes:0,changes:false,scopeMode:'all'},notes:[],error:null,saving:false}};
     let snap = structuredClone(initialSnapshot);
     window.orca = {
@@ -66,6 +80,18 @@ async function fixture(lang = 'en', initial = {}, initialSnapshot = snapshot()) 
                     return paginateDashboard(q,records,{at:Date.now(),complete:true,errors:[],topicLimited:false},{startedAt:Date.now(),lastAt:Date.now(),partial:false,beforeCollection:false});
                 }
                 if(name==='pod.dashboard.machine')return {at:Date.now(),host:'fictional-host',platform:'darwin',cpu:46,cpuCount:8,memory:{total:32*1024**3,free:12*1024**3},disk:{total:512*1024**3,free:112*1024**3},battery:76,processes:[],samples:[],errors:[]};
+                if(name==='pod.attention.view')return structuredClone(attention);
+                if(name==='pod.reminders.view')return structuredClone(await reminders.view(snap,readWorkJournal(stored[WORK_JOURNAL_KEY])));
+                if(name==='pod.reminders.change'){const result=await reminders.change(input,snap,readWorkJournal(stored[WORK_JOURNAL_KEY]));events.get('pod.reminders.changed')?.(structuredClone(result));return structuredClone(result);}
+                if(name==='pod.reminders.configure'){await reminders.configure(input);const result=await reminders.view(snap,readWorkJournal(stored[WORK_JOURNAL_KEY]));events.get('pod.reminders.changed')?.(structuredClone(result));return structuredClone(result);}
+                if(name==='pod.inbox.view')return inbox.view();
+                if(name==='pod.inbox.change')return inbox.change(input);
+                if(name==='pod.attention.change') { const current=attention.items.find(item=>item.id===input.id); if(current) { attention.recent=[current,...attention.recent]; attention.items=attention.items.filter(item=>item.id!==current.id); attention.current=attention.items[0]||null; } return structuredClone(attention); }
+                if(name==='pod.attention.reply'){
+                    const accept=()=>{const current=attention.items.find(item=>item.id===input.id);attention.recent=[{...current,deliveryStatus:'accepted',signedOption:input.option},...attention.recent];attention.items=attention.items.filter(item=>item.id!==input.id);attention.current=attention.items[0]||null;events.get('pod.attention.changed')?.(structuredClone(attention));return {status:'accepted',view:structuredClone(attention)}};
+                    if(holdSend)return new Promise((resolve,reject)=>{pendingSend=()=>resolve(accept());rejectSend=reject;});
+                    return accept();
+                }
                 if(name==='pod.priority.view')return priorities.view();
                 if(name==='pod.priority.set'){const result=await priorities.set(input,snap);events.get('pod.priority.changed')?.({});return result;}
                 if (name === 'pod.progress.view') return progress.view(input);
@@ -74,7 +100,14 @@ async function fixture(lang = 'en', initial = {}, initialSnapshot = snapshot()) 
                     return new Promise(resolve => { releaseAgents = resolve; });
                 if (name === 'pod.control.view')
                     return structuredClone(controlView);
+                if (name === 'pod.control.provider') {if(failProvider)throw new Error('fictional provider failure');controlView.provider=input.provider;return structuredClone(controlView);}
                 if (name === 'pod.control.send' && holdSend) return new Promise((resolve,reject) => {pendingSend=resolve;rejectSend=reject;});
+                if(name==='pod.session.send'){
+                    const receipt=()=>({status:sessionReceipt});
+                    if(holdSend)return new Promise((resolve,reject)=>{pendingSend=()=>resolve(receipt());rejectSend=reject;});
+                    return receipt();
+                }
+                if(name==='pod.saveImage') return {path:`/tmp/fixture-image-${++savedImages}.png`};
                 if (name === 'pod.applyTopicPlan') { if (failTopicApply) throw new Error('stale topic plan'); return {assigned:input.plan.assignments.length}; }
                 if (name === 'pod.control.briefing') return structuredClone(initial['mock-briefing'] || null);
                 if (name === 'pod.control.watch.check') return {started:false,reason:'skip'};
@@ -89,20 +122,57 @@ async function fixture(lang = 'en', initial = {}, initialSnapshot = snapshot()) 
         shell: { openExternal: () => { throw new Error('External navigation is forbidden in this fixture'); } }
     };
     window.eval(panelCode);
-    await wait(() => !!window.document.querySelector('.graph-wrap, .repo'));
+    await wait(() => !!window.document.querySelector('.graph-wrap, .repo, .focus-stage'));
     return {
         window, document: window.document, stored, calls,
         emit: (next) => { snap = next; events.get('pod.changed')?.(structuredClone(next));void progress.observe(next).then(changed=>{if(changed)events.get('pod.progress.changed')?.({});}).catch(()=>{}); },
+        invalidate: (next) => { snap=next;events.get('pod.changed')?.({invalidated:true}); },
         progress,
         control: (next) => events.get('pod.control.view')?.({...controlView,...next}),
         deferSend: () => {holdSend=true;},
-        finishSend: (error) => error ? rejectSend?.(error) : pendingSend?.({sent:true}),
+        finishSend: (error) => error ? rejectSend?.(error) : pendingSend?.({status:'accepted'}),
+        sessionReceipt: (value) => { sessionReceipt=value; },
+        savedImages: () => savedImages,
+        inbox: async (item) => { await inbox.record(item);events.get('pod.inbox.changed')?.({}); },
         failTopicApply: (value) => { failTopicApply=value; },
+        failProvider: (value) => { failProvider=value; },
         fail: (value) => { failSave = value; },
+        attention: (value) => { attention=structuredClone(value);events.get('pod.attention.changed')?.(structuredClone(value)); },
+        invalidateAttention: (value) => { attention=structuredClone(value);events.get('pod.attention.changed')?.({invalidated:true}); },
+        reminders: (value) => events.get('pod.reminders.changed')?.(structuredClone(value)),
         agents: (value) => releaseAgents?.(value),
         close: async () => { await window.happyDOM.abort(); window.close(); }
     };
 }
+function openSettings(f) {
+    if(!f.document.querySelector('.settings-page'))f.document.querySelector('.settings-open').click();
+    assert.ok(f.document.querySelector('.settings-page'));
+}
+
+
+
+
+
+function closeSettings(f) {
+    if(f.document.querySelector('.menu'))f.document.dispatchEvent(new f.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    if(f.document.querySelector('.settings-page'))f.document.dispatchEvent(new f.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+}
+function selectView(f,label) {
+    const main=[...f.document.querySelectorAll('.main-views button')].find(button=>button.textContent===label);
+    if(main){main.click();return;}
+    openSettings(f);const button=[...f.document.querySelectorAll('.settings-views [role=tab]')].find(el=>el.textContent===label);
+    assert.ok(button,label);button.click();closeSettings(f);
+}
+function selectedView(f) {
+    openSettings(f);const value=f.document.querySelector('.settings-views [aria-selected=true]')?.textContent;closeSettings(f);return value;
+}
+function changeSetting(f,key,value) {
+    openSettings(f);const input=f.document.querySelector('[data-setting="'+key+'"]');assert.ok(input,key);input.value=value;input.dispatchEvent(new f.window.Event('change'));closeSettings(f);
+}
+function controlAction(f,label,invoke=true) {
+    f.document.querySelector('.dk-more').click();const action=[...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent===label);assert.ok(action,label);if(invoke)action.click();return action;
+}
+function scopeMode(f,mode) {openSettings(f);f.document.querySelector('[data-scope-mode='+mode+']').click();closeSettings(f);}
 function openLegacyOverview(f) {
     f.document.querySelector('.gc').dispatchEvent(new f.window.MouseEvent('contextmenu', {bubbles:true,cancelable:true}));
     const button=[...f.document.querySelectorAll('.menu .mi')].find(b => b.textContent === (f.window.localStorage.getItem('pod.lang')==='ko'?'작업 맥락':'Context'));
@@ -232,7 +302,7 @@ test('역할 강제 없이 공급자를 선택하고 감지 목록이 늦게 와
 test('한국어 맥락과 특수문자 메모를 안전한 텍스트로 표시한다', async () => {
     const f = await fixture('ko', { [WORK_JOURNAL_KEY]: { [w.id]: readWorkMemory({ goal: '<img src=x onerror=alert(1)>', note: '<script>not code</script>' }) } });
     try {
-        assert.equal(f.document.querySelector('.toolbar [aria-selected=true]')?.textContent, '그래프');
+        assert.equal(selectedView(f), '그래프');
         openLegacyOverview(f);
         assert.equal(f.document.querySelector('.work-brief')?.textContent.includes('<script>not code</script>'), true);
         assert.equal(f.document.querySelectorAll('.work-brief script, .work-brief img').length, 0);
@@ -246,7 +316,7 @@ test('한국어 맥락과 특수문자 메모를 안전한 텍스트로 표시�
 test('기존 보드 선택을 유지하고 저장한 목표·메모로도 작업을 검색한다', async () => {
     const existing = await fixture('en', { 'pod.prefs': { view: 'board', repo: w.repoId, lang: 'en' } });
     try {
-        assert.equal(existing.document.querySelector('.toolbar [aria-selected=true]')?.textContent, 'Board');
+        assert.equal(selectedView(existing), 'Board');
         assert.equal(existing.document.querySelector('.graph-wrap'), null);
     } finally { await existing.close(); }
     const f = await fixture('en', { [WORK_JOURNAL_KEY]: { [w.id]: readWorkMemory({ goal: 'Improve the compass', note: 'Keep the amber marker' }) } });
@@ -266,8 +336,8 @@ test('퀘스트 설정은 그래프로 옮기고 저장한 배치·기억은 보
     const positions = { '["topic","example-repo","example-work"]': { x: 45, y: -90 } };
     const f = await fixture('en', { 'pod.prefs': { view: 'quests', repo: w.repoId, lang: 'en', graphPositions: positions }, [WORK_JOURNAL_KEY]: { [w.id]: readWorkMemory({ goal: 'Keep this objective', nextStep: 'Inspect the next condition' }) } });
     try {
-        assert.equal(f.document.querySelector('.toolbar [aria-selected=true]')?.textContent, 'Graph');
-        assert.equal(f.document.querySelectorAll('.toolbar [role=tab]').length, 4);
+        assert.equal(selectedView(f), 'Graph');
+        openSettings(f);assert.equal(f.document.querySelectorAll('.settings-views [role=tab]').length, 5);closeSettings(f);
         assert.equal(f.document.querySelector('.gc-recap')?.textContent, 'Keep this objective');
         assert.equal(f.document.querySelector('.gc-next')?.textContent, 'Inspect the next condition');
         assert.deepEqual(f.stored['pod.prefs'].graphPositions, positions);
@@ -288,6 +358,7 @@ test('확인 필요 탐색은 접힌 카드로 이동하고 위치나 실제 세
         assert.equal(f.document.querySelectorAll('.gc').length, 1);
         assert.equal(!!f.document.querySelector('.g-ws.selected'), true);
         assert.equal(f.calls.some(call => /focusAgent|launchAgent|send|setStatus/.test(call.name)), false);
+        await wait(()=>!!f.stored['pod.prefs'].graphPositions);
         assert.equal(f.stored['pod.prefs'].graphPositions && Object.keys(f.stored['pod.prefs'].graphPositions).length, 0);
     } finally { await f.close(); }
 });
@@ -355,10 +426,11 @@ test('대상별 초안과 전송 중 범위를 보존하고 늦은 답변이 현
         assert.ok(sent.text.endsWith('Draft for A'));
         f.finishSend();await new Promise(resolve=>setTimeout(resolve,0));
         assert.equal(input().value,'Draft for B');
-        f.control({rev:3,items:[{k:'user',text:sent.text,at:1,images:0,requestId:'a-request'},{k:'text',text:'A reply',at:2,requestId:'a-request'}],turns:[{id:'a-request',label:'Example / A work',displayText:'Draft for A',text:sent.text,status:'complete'}]});
+        f.control({rev:3,items:[{k:'user',text:sent.text,at:1,images:0,requestId:'a-request'},{k:'text',text:'A reply',at:2,requestId:'a-request'}],turns:[{id:'a-request',label:'Example / A work',displayText:'Draft for A',text:sent.text,status:'complete',kind:'message',startedAt:1,endedAt:2,answer:'A reply'}]});
         assert.ok(f.document.querySelector('.dk-target').textContent.includes(other.name));
-        assert.ok(f.document.querySelector('.chat-scope').textContent.includes('A work'));
-        assert.equal(f.document.querySelector('.bubble-me').textContent,'Draft for A');
+        f.document.querySelector('.dk-records').click();f.document.querySelector('.record-row').click();
+        assert.ok(f.document.querySelector('.control-record-content').textContent.includes('A work'));
+        assert.equal(f.document.querySelector('.record-prompt').textContent.trim(),'Draft for A');
         assert.equal(input().value,'Draft for B');
     } finally {await f.close();}
 });
@@ -427,7 +499,7 @@ test('관제 전체 읽기에서 원문을 열면 지도 영역을 복원하고 
     const f=await fixture();
     try {
         f.document.querySelector('.gc-sess').click();
-        f.document.querySelector('.dk-read').click();
+        controlAction(f,'Expand');
         assert.ok(f.document.querySelector('.workspace-shell.control-full'));
         f.document.querySelector('.dk-source').click();
         await wait(()=>!!f.document.querySelector('.detail'));
@@ -448,10 +520,10 @@ test('빈 관제는 설명과 대화 영역을 비우고 실제 응답이 시작
         assert.equal(control.textContent.includes('입력하세요.'),false);
         f.control({busy:true,since:1,rev:1});
         assert.equal(control.dataset.empty,'false');
-        assert.ok(f.document.querySelector('.dk-chat .chat-working'));
-        f.control({busy:false,rev:2,items:[{k:'text',text:'실제 응답 내용',at:2}]});
+        assert.ok(f.document.querySelector('.dk-chat .control-response.working'));
+        f.control({busy:false,rev:2,items:[{k:'user',text:'질문',at:Date.now()-1},{k:'text',text:'실제 응답 내용',at:Date.now()}]});
         assert.equal(control.dataset.empty,'false');
-        assert.ok(f.document.querySelector('.dk-chat .msg-agent').textContent.includes('실제 응답 내용'));
+        assert.ok(f.document.querySelector('.dk-chat .control-response').textContent.includes('실제 응답 내용'));
         f.document.querySelector('.dk-fold').click();
         f.control({busy:false,rev:3,items:[]});
         assert.equal(f.document.querySelector('.dk-preview').childElementCount,0);
@@ -466,7 +538,7 @@ test('관제 주제 정리는 선택한 프로젝트와 에이전트로 제안�
         const input=f.document.querySelector('.dk-composer textarea');
         input.value='Keep this draft';input.dispatchEvent(new f.window.Event('input'));
         assert.equal(f.document.querySelector('.control .dk-organize'),null);
-        f.document.querySelector('.scope-topic-menu').click();
+        openSettings(f);f.document.querySelector('.scope-topic-menu').click();
         assert.equal(f.calls.some(c=>c.name==='pod.control.send'),false);
         [...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent==='Suggest classification').click();
         await wait(()=>f.calls.some(c=>c.name==='pod.control.send'));
@@ -476,7 +548,7 @@ test('관제 주제 정리는 선택한 프로젝트와 에이전트로 제안�
         assert.equal(input.value,'Keep this draft');
         assert.equal(f.calls.some(c=>c.name==='pod.applyTopicPlan'||c.name==='pod.suggestTopics'),false);
         assert.equal(f.calls.some(c=>c.name==='pod.launchAgent'),false);
-        const turn={id:'topics-1',provider:'claude',targets:[],label:'Example',displayText:'Organize topics',kind:'topics',status:'running'};
+        closeSettings(f);const turn={id:'topics-1',provider:'claude',targets:[],label:'Example',displayText:'Organize topics',kind:'topics',status:'running'};
         f.document.querySelector('.dk-fold').click();
         f.control({busy:true,requestId:turn.id,rev:2,turns:[turn],live:'{"topics":[{"id":"private-json"'});
         assert.equal(f.document.querySelector('.dk-preview').textContent.includes('private-json'),false);
@@ -484,7 +556,7 @@ test('관제 주제 정리는 선택한 프로젝트와 에이전트로 제안�
         f.control({busy:false,requestId:turn.id,rev:3,turns:[{...turn,status:'complete'}],items:[{k:'text',text:'{"topics":[]}',at:3,requestId:turn.id}]});
         assert.equal(f.document.querySelector('.dk-preview').textContent,'The topic plan is ready.');
         f.control({provider:'gemini',rev:4});
-        f.document.querySelector('.scope-topic-menu').click();
+        openSettings(f);f.document.querySelector('.scope-topic-menu').click();
         const disabled=[...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent==='Suggest classification');
         assert.equal(disabled.disabled,true);
         assert.equal(f.document.activeElement.textContent,'Edit topics');
@@ -499,7 +571,7 @@ test('지금 브리핑은 질문 입력 없이 현재 범위로 요청하고 초
         f.document.querySelector('.gc-head').click();
         const input=f.document.querySelector('.dk-composer textarea');input.value='작성 중인 내용';input.dispatchEvent(new f.window.Event('input'));
         const target=f.document.querySelector('.dk-target').dataset.targetKey;
-        f.document.querySelector('.dk-brief-now').click();
+        controlAction(f,'지금 브리핑');
         await wait(()=>f.calls.some(call=>call.name==='pod.control.watch.check'));
         const call=f.calls.find(call=>call.name==='pod.control.watch.check');
         assert.equal(call.input.manual,true);
@@ -510,31 +582,31 @@ test('지금 브리핑은 질문 입력 없이 현재 범위로 요청하고 초
     } finally {await f.close();}
 });
 
-test('관제의 먼저 온 브리핑은 사용자 질문 없이 보이고 대화 기록이 없어도 복원된다', async () => {
+test('자동 브리핑은 기본 화면을 차지하지 않고 단일 기록에서 중복 없이 복원된다', async () => {
     const note={id:'auto-note',scopeKey:'[null,null]',label:'전체 작업',answer:'지금 확인할 결과와 그 이유',at:10,fingerprint:'v1',workspaceIds:[w.id]};
     const watch={settings:{intervalMinutes:0,changes:false,scopeMode:'all'},notes:[note],error:null,saving:false};
     const f=await fixture('ko',{'mock-watch':watch});
     try {
-        assert.ok(f.document.querySelector('.dk-preview').textContent.includes(note.answer));
         f.document.querySelector('.dk-fold').click();
         assert.equal(f.document.querySelectorAll('.dk-chat .msg-user').length,0);
-        assert.ok(f.document.querySelector('.dk-chat').textContent.includes(note.answer));
+        assert.equal(f.document.querySelector('.dk-chat').textContent.includes(note.answer),false);
+        f.document.querySelector('.dk-records').click();assert.equal(f.document.querySelectorAll('.record-row').length,1);
+        f.document.querySelector('.record-row').click();assert.ok(f.document.querySelector('.control-record-content').textContent.includes(note.answer));
         f.control({watch,items:[{k:'user',text:'내부 자동 브리핑 입력',at:9,requestId:note.id,controlKind:'watch'}],turns:[],rev:4});
         assert.equal(f.document.querySelectorAll('.dk-chat .msg-user').length,0);
-        assert.equal([...f.document.querySelectorAll('.dk-chat .msg-agent')].filter(el=>el.textContent.includes(note.answer)).length,1);
+        assert.equal([...f.document.querySelectorAll('.control-record-content .md')].filter(el=>el.textContent.includes(note.answer)).length,1);
     } finally {await f.close();}
 });
 
 test('브리핑 주기와 변화 알림·자동 범위를 사용자가 설정할 수 있다', async () => {
     const f=await fixture('ko');
     try {
-        f.document.querySelector('.dk-more').click();
-        [...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent==='브리핑 설정').click();
-        const [periodic,changes]=f.document.querySelectorAll('form input[type=checkbox]');
+        openSettings(f);f.document.querySelector('.settings-watch-details').open=true;
+        const [periodic,changes]=f.document.querySelectorAll('.settings-watch input[type=checkbox]');
         periodic.checked=true;periodic.dispatchEvent(new f.window.Event('change'));
-        const minutes=f.document.querySelector('form input[type=number]');minutes.value='5';changes.checked=true;
-        f.document.querySelector('form select').value='all';
-        f.document.querySelector('form button[type=submit]').click();
+        const minutes=f.document.querySelector('.settings-watch input[type=number]');minutes.value='5';changes.checked=true;
+        f.document.querySelector('.settings-watch select').value='all';
+        f.document.querySelector('.watch-save').click();
         await wait(()=>f.calls.some(call=>call.name==='pod.control.watch.configure'));
         const call=f.calls.find(call=>call.name==='pod.control.watch.configure');
         assert.deepEqual(structuredClone(call.input),{intervalMinutes:5,changes:true,scopeMode:'all'});
@@ -571,11 +643,7 @@ test('관제 위치 선택은 접기·보기 변경·새 응답·재열기에도
         const input=f.document.querySelector('.dk-composer textarea');
         input.value='작성 중인 질문';input.dispatchEvent(new f.window.Event('input'));
         const target=f.document.querySelector('.dk-target').dataset.targetKey;
-        const choose=(label)=>{
-            f.document.querySelector('.dk-position').click();
-            const option=[...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent===label);
-            assert.ok(option,label);option.click();
-        };
+        const choose=label=>changeSetting(f,'controlPosition',({'오른쪽':'right','왼쪽':'left','아래쪽':'bottom','자동':'auto'})[label]);
         choose('오른쪽');
         assert.equal(shell.dataset.controlDock,'right');
         assert.ok(areas().includes('body control'));
@@ -584,8 +652,7 @@ test('관제 위치 선택은 접기·보기 변경·새 응답·재열기에도
         f.document.querySelector('.dk-fold').click();
         f.control({rev:6,items:[{k:'text',text:'응답 내용',at:10}]});
         assert.equal(shell.dataset.controlDock,'right');
-        assert.equal(f.document.querySelector('.dk-position').textContent,'');
-        assert.ok(f.document.querySelector('.dk-position').getAttribute('aria-label').includes('오른쪽'));
+        assert.equal(f.document.querySelector('.dk-position'),null);openSettings(f);assert.equal(f.document.querySelector('[data-setting=controlPosition]').value,'right');closeSettings(f);
         for (const button of f.document.querySelectorAll('.dk-actions > button')) {
             assert.ok(button.getAttribute('aria-label'));
             assert.ok(button.querySelector('svg')?.childElementCount>0,'관제 도구 버튼의 아이콘이 비어 있으면 안 됨');
@@ -593,23 +660,22 @@ test('관제 위치 선택은 접기·보기 변경·새 응답·재열기에도
         assert.equal(f.document.querySelector('.dk-composer textarea'),input);
         assert.equal(input.value,'작성 중인 질문');
         assert.equal(f.document.querySelector('.dk-target').dataset.targetKey,target);
-        [...f.document.querySelectorAll('.toolbar .seg button')].find(el=>el.textContent==='보드').click();
+        selectView(f,'보드');
         assert.equal(shell.dataset.controlDock,'right');
         choose('왼쪽');assert.equal(shell.dataset.controlDock,'left');assert.ok(areas().includes('control body'));
         choose('아래쪽');assert.equal(shell.dataset.controlDock,'bottom');assert.equal(areas().replaceAll('"','').replaceAll("'",'').trim(),'body control');
-        const expandIcon=f.document.querySelector('.dk-read svg').innerHTML;
-        f.document.querySelector('.dk-read').click();
-        assert.equal(f.document.querySelector('.dk-read').getAttribute('aria-pressed'),'true');
-        assert.notEqual(f.document.querySelector('.dk-read svg').innerHTML,expandIcon);
+        controlAction(f,'크게 보기');
+        assert.ok(f.document.querySelector('.control.reading'));
         assert.equal(areas().replaceAll('"','').replaceAll("'",'').trim(),'control');
-        f.document.querySelector('.dk-read').click();
-        assert.equal(f.document.querySelector('.dk-read').getAttribute('aria-pressed'),'false');
+        controlAction(f,'크게 보기 끝내기');
+        assert.equal(f.document.querySelector('.control.reading'),null);
         choose('오른쪽');
+        await wait(()=>f.stored['pod.prefs'].controlPosition==='right');
         assert.equal(f.stored['pod.prefs'].controlPosition,'right');
         const reopened=await fixture('ko',f.stored);
         try {
             assert.equal(reopened.document.querySelector('.workspace-shell').dataset.controlDock,'right');
-            assert.ok(reopened.document.querySelector('.dk-position').getAttribute('aria-label').includes('오른쪽'));
+            openSettings(reopened);assert.equal(reopened.document.querySelector('[data-setting=controlPosition]').value,'right');closeSettings(reopened);
         } finally {await reopened.close();}
         choose('자동');
         assert.equal(shell.dataset.controlPosition,'auto');
@@ -617,7 +683,7 @@ test('관제 위치 선택은 접기·보기 변경·새 응답·재열기에도
     } finally {await f.close();}
 });
 
-test('상단 주제 탐색은 레포를 가로질러 하위 주제로 좁히며 모든 보기와 재열기에 유지된다', async () => {
+test('설정의 주제 탐색은 레포를 가로질러 하위 주제로 좁히며 모든 보기와 재열기에 유지된다', async () => {
     const snap=snapshot();
     snap.repos[0].topics=[{id:'dev-a',name:'Development',keywords:[]},{id:'api-a',name:'API',parent:'dev-a',keywords:[]},{id:'ops',name:'Operations',keywords:[]},{id:'ops-api',name:'API',parent:'ops',keywords:[]}];
     snap.workspaces[w.id].topic='api-a';
@@ -628,37 +694,38 @@ test('상단 주제 탐색은 레포를 가로질러 하위 주제로 좁히며 
     snap.repos.push({id:'other-repo',name:'Other',topics:[{id:'dev-b',name:'Development',keywords:[]},{id:'api-b',name:'API',parent:'dev-b',keywords:[]}],workspaceIds:[second.id]});
     const f=await fixture('en',{},snap);
     const choose=(names)=>{
-        const key=JSON.stringify(names);
+        openSettings(f);const key=JSON.stringify(names);
         const chip=[...f.document.querySelectorAll('.rchip')].find(el=>el.dataset.topicScope===key);
-        assert.ok(chip,key);chip.click();
+        assert.ok(chip,key);chip.click();closeSettings(f);
     };
     try {
-        f.document.querySelector('[data-scope-mode=topic]').click();
+        scopeMode(f,'topic');
         assert.equal(f.document.querySelectorAll('.gc').length,3);
         choose(['development']);
         assert.equal(f.document.querySelectorAll('.gc').length,2);
-        assert.equal(f.document.querySelector('.topic-children').hidden,false);
+        openSettings(f);assert.equal(f.document.querySelector('.topic-children').hidden,false);closeSettings(f);
         assert.deepEqual([...f.document.querySelectorAll('.g-label.repo')].map(el=>el.textContent).sort(),['Example','Other']);
         choose(['development','api']);
         assert.equal(f.document.querySelectorAll('.gc').length,2);
         choose(['operations']);choose(['operations','api']);
         assert.equal(f.document.querySelector('.gc-title').textContent,third.name);
         assert.equal(f.document.querySelectorAll('.gc').length,1);
-        const view=(label)=>[...f.document.querySelectorAll('.toolbar .seg button')].find(el=>el.textContent===label).click();
+        const view=label=>selectView(f,label);
         view('Board');
         assert.equal(f.document.querySelectorAll('.ws').length,1);
         view('Agent');
         assert.equal(f.document.querySelectorAll('.agent-card').length,1);
         view('Graph');
-        f.document.querySelector('[data-scope-mode=repo]').click();
+        scopeMode(f,'repo');
         assert.equal(f.document.querySelectorAll('.gc').length,2);
-        f.document.querySelector('[data-scope-mode=topic]').click();
+        scopeMode(f,'topic');
         assert.equal(f.document.querySelectorAll('.gc').length,1);
+        await wait(()=>f.stored['pod.prefs'].topicScope==='["operations","api"]'&&f.stored['pod.prefs'].scopeMode==='topic');
         assert.equal(f.stored['pod.prefs'].topicScope,'["operations","api"]');
         assert.equal(f.stored['pod.prefs'].repo,w.repoId);
         const reopened=await fixture('en',f.stored,snap);
         try {
-            assert.equal(reopened.document.querySelector('[data-scope-mode=topic]').getAttribute('aria-selected'),'true');
+            openSettings(reopened);assert.equal(reopened.document.querySelector('[data-scope-mode=topic]').getAttribute('aria-selected'),'true');closeSettings(reopened);
             assert.equal(reopened.document.querySelectorAll('.gc').length,1);
             assert.equal(reopened.document.querySelector('.gc-title').textContent,third.name);
         } finally {await reopened.close();}
@@ -759,7 +826,8 @@ test('분류안은 주제 트리·이동 근거를 검토한 뒤에만 적용하
     try {
         f.control({rev:4,topicPlan:plan});
         assert.equal(f.calls.some(c=>c.name==='pod.applyTopicPlan'),false);
-        f.document.querySelector('.dk-topic-proposal button').click();
+        assert.equal(f.document.querySelector('.dk-topic-proposal'),null);
+        controlAction(f,'Review topic plan for Example');
         assert.ok(f.document.querySelector('.topic-review-tree').textContent.includes('Product'));
         assert.ok(f.document.querySelector('.topic-review-changes').textContent.includes('Explicit review question'));
         f.failTopicApply(true);f.document.querySelector('form button[type=submit]').click();
@@ -786,7 +854,7 @@ test('날짜 기록은 같은 지도에 과거 이름을 보이고 지시를 잠
         assert.equal(f.document.querySelector('.control').dataset.history,'true');
         assert.equal(f.document.querySelector('.gc-title').textContent,'Example task');
         assert.equal(area.value,'Keep this draft');assert.equal(area.readOnly,true);
-        assert.equal(f.document.querySelector('.dk-brief-now').disabled,true);
+        assert.equal(controlAction(f,'지금 브리핑',false).disabled,true);closeSettings(f);
         assert.equal(f.document.querySelector('.gc-add').disabled,true);
         assert.equal(f.document.querySelector('.progress-evidence').open,false);
         f.document.querySelector('.dk-composer .send').click();
@@ -881,7 +949,7 @@ test('중요도 필터는 P0 지정 작업만 보여주고 저장 실패는 이�
         const first=f.document.querySelector(`[data-work="${w.id}"] .work-priority`);first.click();
         [...f.document.querySelectorAll('.menu .mi')].find(b=>b.textContent.startsWith('P0')).click();
         await wait(()=>f.document.querySelector(`[data-work="${w.id}"] .work-priority`)?.textContent==='P0');
-        f.document.querySelector('.priority-filter').click();[...f.document.querySelectorAll('.menu .mi')].find(b=>b.textContent==='P0').click();
+        openSettings(f);f.document.querySelector('.priority-filter').click();[...f.document.querySelectorAll('.menu .mi')].find(b=>b.textContent==='P0').click();closeSettings(f);
         assert.equal(f.document.querySelectorAll('.gc').length,1);
         assert.equal(f.document.querySelector('.gc').dataset.work,w.id);
         f.fail(true);f.document.querySelector('.gc .work-priority').click();[...f.document.querySelectorAll('.menu .mi')].find(b=>b.textContent.startsWith('P2')).click();
@@ -894,12 +962,13 @@ test('중요도 필터는 P0 지정 작업만 보여주고 저장 실패는 이�
 
 test('대시보드는 기존 보기와 관제를 공유하고 선택만으로 새 모델·세션을 실행하지 않는다',async()=>{
  const f=await fixture('ko');try{
-  const dashboardButton=[...f.document.querySelectorAll('.toolbar [role=tab]')].find(el=>el.textContent==='대시보드');assert.ok(dashboardButton);dashboardButton.click();
+  selectView(f,'대시보드');
   await wait(()=>!!f.document.querySelector('.dashboard'));
   assert.equal(f.document.querySelector('.db-tabs').children.length,6);
   f.document.querySelector('.db-work').click();
   assert.ok(f.document.querySelector('.dk-target').textContent.includes(w.name));
   assert.equal(f.calls.some(c=>/control.send|launchAgent|focusAgent|openWorkspace/.test(c.name)),false);
+  await wait(()=>f.stored['pod.prefs'].view==='dashboard');
   assert.equal(f.stored['pod.prefs'].view,'dashboard');
  }finally{await f.close()}
 });
@@ -907,7 +976,7 @@ test('대시보드는 기존 보기와 관제를 공유하고 선택만으로 �
 test('월별 PR은 달력 없이 전체 합계·100건 페이지·검색·작성자 범위를 유지한다',async()=>{
  const records=Array.from({length:150},(_,i)=>({id:'merge:'+i,kind:'merge',at:Date.now()-i,title:'Merged '+i,repoId:w.repoId,repo:w.repo,workspaceId:null,sessionKey:null,evidence:'main',confirmation:'observation',pr:{number:i+1,url:'https://github.com/example/project/pull/'+(i+1),base:'main',author:'tester',createdAt:Date.now()-3600000}}));
  const f=await fixture('ko',{'mock-dashboard-records':records});try{
-  [...f.document.querySelectorAll('.toolbar [role=tab]')].find(el=>el.textContent==='대시보드').click();
+  selectView(f,'대시보드');
   f.document.querySelector('[data-dashboard-tab=activity]').click();
   await wait(()=>f.document.querySelectorAll('.db-record').length===100);
   assert.equal(f.document.querySelector('.db-metric strong').textContent,'150');assert.equal(f.document.querySelector('.calendar'),null);
@@ -922,7 +991,7 @@ test('월별 근거를 보는 동안 지시는 잠기고 현재 작업으로 돌
  const records=[{id:'record-one',kind:'merge',at:Date.now(),title:'Historical result',repoId:w.repoId,repo:w.repo,workspaceId:w.id,sessionKey:w.agents[0].key,evidence:'main',confirmation:'observation',pr:{number:12,url:'https://github.com/example/project/pull/12',base:'main',author:'tester',createdAt:Date.now()-3600000}}];
  const f=await fixture('ko',{'mock-dashboard-records':records});try{
   f.document.querySelector('.gc-sess').click();const input=f.document.querySelector('.dk-composer textarea');input.value='Keep exact draft';input.dispatchEvent(new f.window.Event('input'));
-  [...f.document.querySelectorAll('.toolbar [role=tab]')].find(el=>el.textContent==='대시보드').click();f.document.querySelector('[data-dashboard-tab=activity]').click();await wait(()=>!!f.document.querySelector('.db-record'));
+  selectView(f,'대시보드');f.document.querySelector('[data-dashboard-tab=activity]').click();await wait(()=>!!f.document.querySelector('.db-record'));
   f.document.querySelector('.db-record').click();assert.equal(f.document.querySelector('.control').dataset.history,'true');assert.equal(input.readOnly,true);assert.equal(input.value,'Keep exact draft');
   const css=f.document.createElement('style');css.textContent=readFileSync('src/panel/style.css','utf8');f.document.head.append(css);assert.ok(f.window.getComputedStyle(f.document.querySelector('.workspace-shell')).getPropertyValue('grid-template-rows').trim().endsWith(' auto'),'과거 기록의 관제 요약은 고정 높이를 차지하지 않는다');
   f.document.querySelector('.dashboard .db-continue').click();await wait(()=>f.document.querySelector('.control').dataset.history==='false');assert.equal(input.readOnly,false);assert.equal(input.value,'Keep exact draft');assert.ok(f.document.querySelector('.dk-target').textContent.includes(w.agents[0].title));
@@ -932,11 +1001,11 @@ test('월별 근거를 보는 동안 지시는 잠기고 현재 작업으로 돌
 
 test('컴퓨터 조회는 컴퓨터 탭에서만 요청하고 설정된 위젯을 감출 수 있다',async()=>{
  const f=await fixture('ko');try{
-  [...f.document.querySelectorAll('.toolbar [role=tab]')].find(el=>el.textContent==='대시보드').click();assert.equal(f.calls.some(c=>c.name==='pod.dashboard.machine'),false);
+  selectView(f,'대시보드');assert.equal(f.calls.some(c=>c.name==='pod.dashboard.machine'),false);
   const monthlyBefore=f.calls.filter(c=>c.name==='pod.dashboard.month').length;f.document.querySelector('[data-dashboard-tab=flow]').click();assert.equal(f.document.querySelector('.db-month'),null);assert.equal(f.calls.filter(c=>c.name==='pod.dashboard.month').length,monthlyBefore);
   f.document.querySelector('[data-dashboard-tab=machine]').click();await wait(()=>!!f.document.querySelector('.db-cpu-chart'));assert.ok(f.document.querySelector('.db-machine-source').textContent.includes('fictional-host'));
-  f.document.querySelector('.db-widgets').click();[...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent.includes('컴퓨터 상태')).click();assert.equal(f.document.querySelector('[data-widget=cpu]').hidden,true);
-  [...f.document.querySelectorAll('.toolbar [role=tab]')].find(el=>el.textContent==='그래프').click();const before=f.calls.filter(c=>c.name==='pod.dashboard.machine').length;f.emit(snapshot());assert.equal(f.calls.filter(c=>c.name==='pod.dashboard.machine').length,before);
+  assert.equal(f.document.querySelector('.db-widgets'),null);openSettings(f);f.document.querySelector('.db-widgets').click();[...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent.includes('컴퓨터 상태')).click();closeSettings(f);assert.equal(f.document.querySelector('[data-widget=cpu]').hidden,true);
+  selectView(f,'그래프');const before=f.calls.filter(c=>c.name==='pod.dashboard.machine').length;f.emit(snapshot());assert.equal(f.calls.filter(c=>c.name==='pod.dashboard.machine').length,before);
  }finally{await f.close()}
 });
 
@@ -945,7 +1014,7 @@ test('개발 결과의 병합 목록은 최근 메모가 100건 넘어도 첫 �
  const notes=Array.from({length:110},(_,i)=>({id:'recent-note-'+i,kind:'note',at:Date.now()-i,title:'Recent note',repoId:w.repoId,repo:w.repo,workspaceId:null,sessionKey:null,evidence:'Note',confirmation:null}));
  notes.push({id:'older-merge',kind:'merge',at:Date.now()-10000,title:'Earlier merged PR',repoId:w.repoId,repo:w.repo,workspaceId:null,sessionKey:null,evidence:'main',confirmation:'observation',pr:{number:9,url:'https://github.com/example/project/pull/9',base:'main',author:'tester',createdAt:Date.now()-3600000}});
  const f=await fixture('ko',{'mock-dashboard-records':notes});try{
-  [...f.document.querySelectorAll('.toolbar [role=tab]')].find(el=>el.textContent==='대시보드').click();f.document.querySelector('[data-dashboard-tab=git]').click();
+  selectView(f,'대시보드');f.document.querySelector('[data-dashboard-tab=git]').click();
   await wait(()=>!!f.document.querySelector('[data-record-id="older-merge"]'));assert.equal(f.document.querySelectorAll('.db-record').length,1);assert.equal(f.calls.filter(c=>c.name==='pod.dashboard.month').at(-1).input.kind,'merge');
  }finally{await f.close()}
 });
@@ -954,8 +1023,376 @@ test('개발 결과의 병합 목록은 최근 메모가 100건 넘어도 첫 �
 test('월별 기록을 읽는 동안 메타데이터 갱신은 필터·행·선택 근거를 다시 만들지 않는다',async()=>{
  const records=[{id:'stable-pr',kind:'merge',at:Date.now(),title:'Stable result',repoId:w.repoId,repo:w.repo,workspaceId:null,sessionKey:null,evidence:'main',confirmation:'observation',pr:{number:9,url:'https://github.com/example/project/pull/9',base:'main',author:'tester',createdAt:Date.now()-100000}}];
  const f=await fixture('ko',{'mock-dashboard-records':records});try{
-  [...f.document.querySelectorAll('.toolbar [role=tab]')].find(el=>el.textContent==='대시보드').click();f.document.querySelector('[data-dashboard-tab=activity]').click();await wait(()=>!!f.document.querySelector('[data-record-id="stable-pr"]'));
+  selectView(f,'대시보드');f.document.querySelector('[data-dashboard-tab=activity]').click();await wait(()=>!!f.document.querySelector('[data-record-id="stable-pr"]'));
   const month=f.document.querySelector('.db-month'),row=f.document.querySelector('[data-record-id="stable-pr"]');row.click();const stableRow=f.document.querySelector('[data-record-id="stable-pr"]'),source=f.document.querySelector('.db-record-detail');const next=snapshot();next.workspaces[w.id].agents[0].updatedAt=Date.now();f.emit(next);
   assert.ok(f.document.querySelector('.db-month')===month);assert.ok(f.document.querySelector('[data-record-id="stable-pr"]')===stableRow);assert.ok(f.document.querySelector('.db-record-detail')===source);
+ }finally{await f.close()}
+});
+
+
+
+
+
+
+
+test('설정으로 옮긴 선택지는 기본 화면에 없고 설정을 닫아도 초안과 대상을 유지한다',async()=>{
+ const f=await fixture('ko');try{
+  assert.equal(f.document.querySelector('.top [role=tab]'),null);
+  assert.equal(f.document.querySelector('.top .scope-bar'),null);
+  assert.equal(f.document.querySelector('.dk-agent-select'),null);
+  assert.equal(f.document.querySelector('.dk-position'),null);
+  f.document.querySelector('.gc-head').click();
+  const area=f.document.querySelector('.dk-composer textarea');area.value='설정 중에도 남을 초안';area.dispatchEvent(new f.window.Event('input'));
+  const target=f.document.querySelector('.dk-target').dataset.targetKey;
+  openSettings(f);const page=f.document.querySelector('.settings-page');assert.equal(page.getAttribute('role'),'dialog');
+  assert.ok(page.querySelector('[data-setting=appearance]'));assert.ok(page.querySelector('.filter-btn'));assert.ok(page.querySelector('.scope-bar'));assert.ok(page.querySelector('.dk-agent-select'));
+  page.querySelector('.filter-btn').click();assert.ok(f.document.querySelector('.menu'));
+  f.document.dispatchEvent(new f.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(f.document.querySelector('.menu'),null);assert.equal(f.document.querySelector('.settings-page'),page);
+  closeSettings(f);assert.equal(f.document.querySelector('.settings-page'),null);
+  assert.equal(f.document.querySelector('.dk-composer textarea'),area);assert.equal(area.value,'설정 중에도 남을 초안');assert.equal(f.document.querySelector('.dk-target').dataset.targetKey,target);
+  assert.equal(f.calls.some(c=>/control.send|control.watch.configure|launchAgent/.test(c.name)),false);
+ }finally{await f.close()}
+});
+
+test('테마·기본 화면·표시 상태는 다시 열어도 유지하고 기존 배치 설정을 보존한다',async()=>{
+ const f=await fixture('ko',{'pod.prefs':{lang:'ko',view:'graph',repo:w.repoId,hidden:['completed'],graphSections:{'kept':'closed'},controlPosition:'left'}});try{
+  changeSetting(f,'appearance','light');assert.ok(f.document.documentElement.classList.contains('light'));
+  selectView(f,'보드');
+  openSettings(f);f.document.querySelector('.filter-btn').click();[...f.document.querySelectorAll('.sf-row')].find(el=>el.textContent.includes('완료')).click();closeSettings(f);
+  await wait(()=>f.stored['pod.prefs']?.appearance==='light'&&f.stored['pod.prefs']?.view==='board'&&!f.stored['pod.prefs']?.hidden.includes('completed'));
+  assert.equal(f.stored['pod.prefs'].graphSections.kept,'closed');assert.equal(f.stored['pod.prefs'].controlPosition,'left');
+  const next=await fixture('ko',f.stored);try{assert.ok(next.document.documentElement.classList.contains('light'));assert.equal(selectedView(next),'보드');assert.equal(next.document.querySelector('.workspace-shell').dataset.controlDock,'left')}finally{await next.close()}
+  changeSetting(f,'appearance','dark');assert.equal(f.document.documentElement.classList.contains('light'),false);
+ }finally{await f.close()}
+});
+
+test('설정 저장 실패는 접힌 자동 브리핑 밖에 보이며 재시도로 저장할 수 있다',async()=>{
+ const f=await fixture('ko');try{
+  f.fail(true);openSettings(f);const theme=f.document.querySelector('[data-setting=appearance]');theme.value='light';theme.dispatchEvent(new f.window.Event('change'));
+  await wait(()=>!!f.document.querySelector('.settings-preferences-error').textContent);
+  const error=f.document.querySelector('.settings-preferences-error');assert.equal(error.closest('details'),null);assert.ok(error.textContent.includes('저장하지 못'));
+  assert.notEqual(f.stored['pod.prefs'].appearance,'light');assert.equal(f.document.querySelector('.settings-retry').hidden,false);
+  f.fail(false);f.document.querySelector('.settings-retry').click();await wait(()=>f.stored['pod.prefs'].appearance==='light');await wait(()=>!error.textContent);assert.equal(f.document.querySelector('.settings-retry').hidden,true);
+ }finally{await f.close()}
+});
+
+test('언어 설정은 즉시 새로고침하거나 초안을 지우지 않고 다음 로드용으로 저장한다',async()=>{
+ const f=await fixture('ko');try{
+  f.document.querySelector('.gc-head').click();const area=f.document.querySelector('.dk-composer textarea');area.value='계속 작성';area.dispatchEvent(new f.window.Event('input'));
+  changeSetting(f,'language','en');await wait(()=>f.stored['pod.prefs'].lang==='en');
+  assert.equal(f.window.localStorage.getItem('pod.lang'),'ko');assert.equal(f.document.querySelector('.dk-composer textarea'),area);assert.equal(area.value,'계속 작성');
+  changeSetting(f,'appearance','dark');await wait(()=>f.stored['pod.prefs'].appearance==='dark');assert.equal(f.stored['pod.prefs'].lang,'en');
+ }finally{await f.close()}
+});
+
+
+
+test('위젯 저장 실패는 설정 안에서 보이고 다시 저장하면 오류와 미저장 상태를 해소한다',async()=>{
+ const f=await fixture('ko');try{
+  const css=f.document.createElement('style');css.textContent=readFileSync('src/panel/style.css','utf8');f.document.head.append(css);
+  selectView(f,'대시보드');f.document.querySelector('[data-dashboard-tab=machine]').click();await wait(()=>!!f.document.querySelector('.db-cpu-chart'));
+  await wait(()=>f.stored['pod.dashboard.prefs.v1']?.tab==='machine');
+  f.fail(true);openSettings(f);f.document.querySelector('.db-widgets').click();[...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent.includes('컴퓨터 상태')).click();
+  await wait(()=>!!f.document.querySelector('.settings-dashboard-error').textContent);
+  assert.equal(f.document.querySelector('.settings-page .settings-dashboard-retry').hidden,false);
+  assert.notEqual(f.stored['pod.dashboard.prefs.v1'].hidden['machine:cpu'],true);
+  f.fail(false);f.document.querySelector('.settings-dashboard-retry').click();await wait(()=>f.stored['pod.dashboard.prefs.v1'].hidden['machine:cpu']===true);
+  await wait(()=>!f.document.querySelector('.settings-dashboard-error').textContent);assert.equal(f.document.querySelector('.settings-dashboard-retry').hidden,true);assert.equal(f.window.getComputedStyle(f.document.querySelector('.settings-dashboard-retry')).display,'none');
+ }finally{await f.close()}
+});
+
+test('설정의 관제 에이전트 변경 실패는 현재 에이전트와 초안을 보존하고 재선택할 수 있다',async()=>{
+ const f=await fixture('ko');try{
+  f.document.querySelector('.gc-head').click();const area=f.document.querySelector('.dk-composer textarea');area.value='보존할 질문';area.dispatchEvent(new f.window.Event('input'));
+  openSettings(f);const choose=()=>{f.document.querySelector('.dk-agent-select').click();[...f.document.querySelectorAll('.menu .mi')].find(el=>el.textContent.includes('Codex')).click()};
+  f.failProvider(true);choose();await wait(()=>!!f.document.querySelector('.settings-provider-error').textContent);
+  assert.equal(f.document.querySelector('.dk-agent-label').textContent,'Claude');assert.equal(area.value,'보존할 질문');
+  f.failProvider(false);choose();await wait(()=>f.document.querySelector('.dk-agent-label').textContent==='Codex');assert.equal(f.document.querySelector('.settings-provider-error').textContent,'');assert.equal(area.value,'보존할 질문');
+  assert.equal(f.calls.some(c=>/control.send|launchAgent/.test(c.name)),false);
+ }finally{await f.close()}
+});
+
+test('펼쳐 둔 관제로 다시 시작하면 바깥 배치도 펼침을 복원하고 집중 본문 위에 빈 행을 남기지 않는다',async()=>{
+ for(const view of ['focus','graph']){
+  const f=await fixture('ko',{'mock-dock-open':true,'pod.prefs':{lang:'ko',view,repo:w.repoId,controlPosition:'bottom'}});
+  try{
+   f.control({items:[{k:'text',text:'계속 읽을 응답',at:1}]});
+   const shell=f.document.querySelector('.workspace-shell');
+   assert.equal(f.document.querySelector('.control').classList.contains('open'),true);
+   assert.equal(shell.classList.contains('control-collapsed'),false);
+   const css=f.document.createElement('style');css.textContent=readFileSync('src/panel/style.css','utf8');f.document.head.append(css);
+   const rows=f.window.getComputedStyle(shell).getPropertyValue('grid-template-rows').trim();
+   assert.equal(rows.startsWith('0 '),view==='focus');
+   assert.equal(shell.dataset.controlDock,'bottom');
+  }finally{await f.close()}
+ }
+});
+
+
+
+
+
+
+
+test('실제로 빈 스냅샷을 받으면 로딩을 끝내고 빈 목록을 표시한다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true},{at:20,repos:[],workspaces:{},statuses:[]});try{
+  await wait(()=>!!f.document.querySelector('.flow-list'));
+  assert.ok(f.document.querySelector('.focus-map-heading').textContent.includes('0 sessions'));
+  assert.equal(f.document.querySelector('.focus-map').textContent.includes('Loading sessions'),false);
+ }finally{await f.close()}
+});
+
+test('작은 변경 신호를 받으면 전체 세션을 다시 조회하고 작성 중 초안을 보존한다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true});try{
+  await wait(()=>!!f.document.querySelector('.focus-stage'));
+  const area=f.document.querySelector('.dk-composer textarea');area.value='Keep current draft';area.dispatchEvent(new f.window.Event('input'));
+  const source=snapshot();source.workspaces[w.id].agents.push({...w.agents[0],key:'new-invalidated-session',title:'New session from invalidation'});
+  const before=f.calls.filter(c=>c.name==='pod.snapshot').length;f.invalidate(source);
+  await wait(()=>f.document.body.textContent.includes('New session from invalidation'));
+  assert.equal(f.calls.filter(c=>c.name==='pod.snapshot').length,before+1);assert.equal(area.value,'Keep current draft');
+ }finally{await f.close()}
+});
+
+
+test('리마인드 저장 실패는 항목과 초안을 남기고 설정에서 표시를 끌 수 있다',async()=>{
+ const source=snapshot();Object.assign(source.workspaces[w.id].agents[0],{state:'idle',tool:null});
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await wait(()=>!!f.document.querySelector('.reminder-row'));const area=f.document.querySelector('.dk-composer textarea');area.value='Keep draft';area.dispatchEvent(new f.window.Event('input'));
+  f.fail(true);[...f.document.querySelectorAll('.reminder-meta button')].find(b=>b.textContent==='Seen').click();await wait(()=>!!f.document.querySelector('.reminder-error'));
+  assert.ok(f.document.querySelector('.reminder-row'));assert.equal(area.value,'Keep draft');f.fail(false);
+  changeSetting(f,'showReminders','off');assert.equal(f.document.querySelector('.dk-reminders').hidden,true);assert.equal(area.value,'Keep draft');await wait(()=>f.stored['pod.prefs']?.showReminders===false);
+  changeSetting(f,'showReminders','on');await wait(()=>!f.document.querySelector('.dk-reminders').hidden);assert.ok(f.document.querySelector('.reminder-row'));
+ }finally{await f.close()}
+});
+
+test('예약 알림 설정은 표시 설정과 독립이고 저장 실패 시 기존 값과 예약을 보존한다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true});try{
+  await f.window.orca.plugin.request('pod.reminders.change',{action:'pin',workspaceId:w.id,sessionKey:w.agents[0].key,title:'Timed task',minutes:30});
+  await wait(()=>!!f.document.querySelector('[data-reminder-disclosure=upcoming]'));
+  assert.ok(f.document.querySelector('.focus-reminders').textContent.includes('Notification scheduled for'));
+  openSettings(f);await wait(()=>!f.document.querySelector('[data-setting=reminderNotifications]').disabled);
+  const notifications=f.document.querySelector('[data-setting=reminderNotifications]');
+  f.fail(true);notifications.value='off';notifications.dispatchEvent(new f.window.Event('change'));await wait(()=>f.document.querySelector('.settings-page').textContent.includes('Could not save notification settings'));
+  assert.equal(f.document.querySelector('[data-setting=reminderNotifications]').value,'on');
+  f.fail(false);changeSetting(f,'reminderNotifications','off');await wait(()=>f.stored[REMINDERS_KEY].notificationsEnabled===false);
+  assert.ok(f.document.querySelector('.focus-reminders').textContent.includes('Notifications paused'));
+  const deadline=f.stored[REMINDERS_KEY].saved[0].notification.at;
+  changeSetting(f,'showReminders','off');assert.equal(f.document.querySelector('.dk-reminders').hidden,true);
+  changeSetting(f,'reminderNotifications','on');await wait(()=>f.stored[REMINDERS_KEY].notificationsEnabled===true);
+  assert.equal(f.stored[REMINDERS_KEY].saved[0].notification.at,deadline);
+ }finally{await f.close()}
+});
+
+test('불명확 알림은 성공으로 표시하지 않고 명시 재시도 버튼을 제공한다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true});try{
+  const v=await f.window.orca.plugin.request('pod.reminders.change',{action:'pin',workspaceId:w.id,sessionKey:w.agents[0].key,title:'Retry task'});
+  v.items[0].notification={state:'uncertain',at:Date.now()-1000,attemptedAt:Date.now()-1000};f.reminders(v);
+  assert.ok(f.document.querySelector('.focus-reminders').textContent.includes('Notification delivery uncertain'));
+  const retry=[...f.document.querySelectorAll('.reminder-meta button')].find(b=>b.textContent==='Retry notification');assert.ok(retry.title.includes('already received'));assert.equal(retry.disabled,false);
+  f.reminders({...v,notificationsEnabled:false});assert.equal([...f.document.querySelectorAll('.reminder-meta button')].find(b=>b.textContent==='Retry notification').disabled,true);
+ }finally{await f.close()}
+});
+
+test('원래 세션이 사라진 저장 리마인드는 전체에서만 남기고 설정 범위에 섞지 않는다',async()=>{
+ const source=snapshot();source.workspaces[w.id].agents[0].tool=null;
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await f.window.orca.plugin.request('pod.reminders.change',{action:'pin',workspaceId:w.id,sessionKey:w.agents[0].key,title:'Remember original'});
+  f.emit({at:30,repos:[],workspaces:{},statuses:[]});
+  const updated=await f.window.orca.plugin.request('pod.reminders.view',{});f.reminders(updated);
+  assert.ok(f.document.querySelector('.reminder-target').disabled);assert.ok(f.document.querySelector('.focus-reminders').textContent.includes('Original session unavailable'));
+  changeSetting(f,'focusScope','configured');assert.equal(f.document.querySelector('.focus-reminders'),null);
+  changeSetting(f,'focusScope','all');assert.ok(f.document.querySelector('.reminder-row'));
+ }finally{await f.close()}
+});
+
+
+test('집중에는 이전 그래프의 대상 맥락이나 범위 밖 주제 분류안을 끌어오지 않는다',async()=>{
+ const f=await fixture('ko');try{
+  f.document.querySelector('.gc-head').click();assert.ok(f.document.querySelector('.dk-context-head'));
+  f.control({topicPlan:{repoId:'unrelated-repo',topics:[],assignments:[]}});assert.equal(f.document.querySelector('.dk-topic-proposal'),null);
+  selectView(f,'집중');assert.equal(f.document.querySelector('.dk-context-head'),null);assert.equal(f.document.querySelector('.dk-topic-proposal'),null);
+  selectView(f,'그래프');assert.ok(f.document.querySelector('.dk-context-head'));assert.equal(f.document.querySelector('.dk-topic-proposal'),null);
+  assert.ok(controlAction(f,'unrelated-repo 주제 분류안 검토',false));
+ }finally{await f.close()}
+});
+
+test('최신 답변은 한 줄이고 과거 대화와 브리핑은 단일 기록에서 읽던 항목을 유지한다',async()=>{
+ const note={id:'brief',scopeKey:'all',label:'전체 작업',answer:'지난 자동 보고서\n\n- 보관할 내용',at:10,fingerprint:'v1',workspaceIds:[w.id]};
+ const watch={settings:{intervalMinutes:0,changes:false,scopeMode:'all'},notes:[note],error:null,saving:false};
+ const f=await fixture('ko',{'mock-new-user':true,'mock-watch':watch});try{
+  const items=[{k:'user',text:'이전 질문',at:1},{k:'text',text:'이전 답변',at:2},{k:'user',text:'지금 질문',at:Date.now()-2},{k:'text',text:'## 최신 근거\n\n'+('**검증 결과**를 읽어주세요.\n\n'.repeat(60)),at:Date.now()-1}];
+  f.control({items,watch,rev:1});
+  assert.equal(f.document.querySelector('.focus-records,.focus-conversation,.control-history,.control-briefings,.control-answer'),null);
+  assert.ok(f.document.querySelector('.control-response').textContent.includes('검증 결과'));assert.equal(f.document.querySelector('.dk-chat').textContent.includes('이전 답변'),false);
+  const area=f.document.querySelector('.dk-composer textarea');area.value='보존할 초안';area.dispatchEvent(new f.window.Event('input'));
+  f.document.querySelector('.control-response').click();assert.ok(f.document.querySelector('.control-record-content .md strong'));
+  f.document.querySelector('.records-back').click();assert.equal(f.document.querySelectorAll('.record-row').length,3);
+  f.document.querySelector('[data-record-key="watch:brief"]').click();assert.ok(f.document.querySelector('.control-record-content').textContent.includes(note.answer.split('\n')[0]));
+  f.document.querySelector('.control-record-list').scrollTop=110;
+  f.control({items,watch:{...watch,notes:[{...note,answer:'수정된 브리핑 본문'}]},rev:2});
+  assert.ok(f.document.querySelector('.control-record-content').textContent.includes('수정된 브리핑 본문'));assert.equal(f.document.querySelector('.control-record-list').scrollTop,110);assert.equal(area.value,'보존할 초안');
+  assert.equal(f.document.querySelector('.control-content').contains(f.document.querySelector('.dk-composer')),false);
+ }finally{await f.close()}
+});
+
+
+test('그래프의 접힌 주제에 표시할 상태가 없으면 빈 범례 박스를 숨긴다',async()=>{
+ const f=await fixture('en');try{
+  const legend=f.document.querySelector('.graph-legend');assert.ok(legend.childElementCount>0);assert.equal(legend.hidden,false);
+  f.document.querySelector('.g-bar > button').click();await wait(()=>!legend.childElementCount);assert.equal(legend.hidden,true);
+  const css=f.document.createElement('style');css.textContent=readFileSync('src/panel/style.css','utf8');f.document.head.append(css);
+  assert.equal(f.window.getComputedStyle(legend).display,'none');
+  f.document.querySelector('.g-bar > button').click();await wait(()=>legend.childElementCount>0);assert.equal(legend.hidden,false);assert.notEqual(f.window.getComputedStyle(legend).display,'none');
+ }finally{await f.close()}
+});
+
+test('완료로 지정한 세션만 접고 전체 개수와 표시·접힌 세션이 일치한다',async()=>{
+ const source=snapshot();source.workspaces[w.id].agents[0].state='done';
+ const completed={...structuredClone(w),id:'completed',status:'completed',agents:Array.from({length:171},(_,i)=>({...w.agents[0],key:`done-${i}`,title:`Done ${i}`,state:'done'}))};source.workspaces.completed=completed;
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  assert.equal(f.document.querySelector('[data-flow-session="'+w.agents[0].key+'"]').dataset.group,'open');
+  const folded=f.document.querySelector('.flow-completed');assert.equal(folded.open,false);assert.equal(folded.querySelectorAll('.flow-work').length,171);
+  assert.equal(f.document.querySelectorAll('.flow-work').length,172);assert.ok(f.document.querySelector('.focus-map-heading').textContent.includes('172 sessions'));
+  f.document.querySelector('.focus-all-work').open=true;
+  folded.open=true;const changed=structuredClone(source);changed.workspaces.completed.agents[0].lastMessage='Updated';f.emit(changed);assert.equal(f.document.querySelector('.flow-completed').open,true);
+  assert.equal(f.document.querySelectorAll('.flow-work[tabindex="0"]').length,1);
+ }finally{await f.close()}
+});
+
+
+test('그래프의 오래된 답변은 기록에만 남고 관제는 내용만큼의 높이를 쓴다',async()=>{
+ const f=await fixture('en');try{
+  f.document.querySelector('.dk-fold').click();f.control({items:[{k:'user',text:'Old request',at:1},{k:'tool',id:'t',name:'pod_sessions',detail:'',at:2},{k:'text',text:'Old response',at:3},{k:'note',text:'Interrupted response',at:4}],rev:2});
+  assert.equal(f.document.querySelector('.dk-chat').hidden,true);assert.equal(f.document.querySelector('.dk-chat').textContent,'');
+  const css=f.document.createElement('style');css.textContent=readFileSync('src/panel/style.css','utf8');f.document.head.append(css);
+  assert.equal(f.window.getComputedStyle(f.document.querySelector('.workspace-shell')).getPropertyValue('grid-template-rows').trim(),'minmax(100px,1fr) auto');
+  f.document.querySelector('.dk-records').click();f.document.querySelector('.record-row').click();assert.ok(f.document.querySelector('.control-record-content').textContent.includes('Old response'));assert.ok(f.document.querySelector('.control-record-content').textContent.includes('Interrupted response'));assert.equal(f.document.querySelector('.record-tools').open,false);
+ }finally{await f.close()}
+});
+
+
+test('집중은 질문이 없어도 열린 첫 세션을 선택하고 다음 업무를 순환한다',async()=>{
+ const source=snapshot();source.workspaces[w.id].agents[0].tool=null;source.workspaces[w.id].agents[0].state='idle';
+ source.workspaces.second={...structuredClone(w),id:'second',name:'Second task',agents:[{...w.agents[0],key:'second-session',title:'Second session',state:'idle',tool:null,updatedAt:10}]};
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card[data-selected-workspace]'));
+  const first=f.document.querySelector('.focus-task-card');assert.equal(first.dataset.selectedWorkspace,w.id);assert.equal(first.dataset.selectedSession,w.agents[0].key);
+  f.document.querySelector('.task-next').click();await wait(()=>f.document.querySelector('.focus-task-card').dataset.selectedWorkspace==='second');
+  f.document.querySelector('.task-next').click();await wait(()=>f.document.querySelector('.focus-task-card').dataset.selectedWorkspace===w.id);
+  assert.equal(f.calls.some(c=>/session.send|control.send/.test(c.name)),false);
+ }finally{await f.close()}
+});
+
+test('집중 세션 입력은 정확한 주소로만 보내고 전역 관제 초안과 분리한다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true});try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));const area=f.document.querySelector('.dk-composer textarea');
+  area.value='Send directly';area.dispatchEvent(new f.window.Event('input'));f.document.querySelector('.send').click();
+  await wait(()=>f.calls.some(c=>c.name==='pod.session.send'));
+  const sent=f.calls.find(c=>c.name==='pod.session.send');assert.deepEqual(JSON.parse(JSON.stringify(sent.input)),{id:sent.input.id,workspaceId:w.id,sessionKey:w.agents[0].key,text:'Send directly'});assert.equal(area.value,'');assert.equal(f.calls.some(c=>c.name==='pod.control.send'),false);
+  area.value='Session draft';area.dispatchEvent(new f.window.Event('input'));f.document.querySelector('.dk-focus-scope').click();assert.equal(area.value,'');
+  area.value='Global draft';area.dispatchEvent(new f.window.Event('input'));f.document.querySelector('.send').click();await wait(()=>f.calls.some(c=>c.name==='pod.control.send'));
+  f.document.querySelector('.dk-focus-scope').click();assert.equal(area.value,'Session draft');
+ }finally{await f.close()}
+});
+
+test('세션 전송의 불명확 영수증과 사라진 선택 대상은 초안을 보존하고 대체 전송하지 않는다',async()=>{
+ const source=snapshot();source.workspaces[w.id].agents.push({...w.agents[0],key:'sibling',title:'Sibling',tool:null,state:'idle'});
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));const area=f.document.querySelector('.dk-composer textarea');
+  f.sessionReceipt('uncertain');area.value='Keep on uncertain';area.dispatchEvent(new f.window.Event('input'));f.document.querySelector('.send').click();await wait(()=>!f.document.querySelector('.dk-error').hidden);assert.equal(area.value,'Keep on uncertain');assert.equal(f.calls.filter(c=>c.name==='pod.session.send').length,1);
+  f.document.querySelector('[data-flow-session=sibling]').click();area.value='Never reroute';area.dispatchEvent(new f.window.Event('input'));
+  const removed=structuredClone(source);removed.workspaces[w.id].agents=removed.workspaces[w.id].agents.filter(a=>a.key!=='sibling');f.emit(removed);assert.equal(area.value,'Never reroute');
+  f.document.querySelector('.send').click();await new Promise(resolve=>setTimeout(resolve,20));assert.equal(f.calls.filter(c=>c.name==='pod.session.send').length,1);assert.equal(area.value,'Never reroute');
+ }finally{await f.close()}
+});
+
+test('새 결재 알림은 고른 열린 업무를 바꾸지 않고 인박스 읽음은 완료 처리가 아니다',async()=>{
+ const source=snapshot();source.workspaces.other={...structuredClone(w),id:'other',name:'Other',agents:[{...w.agents[0],key:'other-session',title:'Other session',tool:null,state:'idle'}]};
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));f.document.querySelector('[data-flow-session=other-session]').click();
+  const item={id:'attention',workspaceId:w.id,sessionKey:w.agents[0].key,kind:'question',title:'Need review'};f.attention({current:item,items:[item],recent:[],snoozed:0});
+  assert.equal(f.document.querySelector('.focus-task-card').dataset.selectedWorkspace,'other');
+  await f.inbox({id:'reply-1',kind:'reply',title:'New reply',body:'Read this',workspaceId:'other',sessionKey:'other-session',at:30});
+  f.document.querySelector('.inbox-open').click();await wait(()=>!!f.document.querySelector('[data-inbox-id=reply-1]'));
+  const row=f.document.querySelector('[data-inbox-id=reply-1]');assert.equal(row.dataset.read,'false');row.querySelector('.inbox-mark').click();await wait(()=>f.document.querySelector('[data-inbox-id=reply-1]').dataset.read==='true');
+  const read=f.document.querySelector('.inbox-read');read.open=true;await f.inbox({id:'reply-2',kind:'reply',title:'Another reply',body:'Still open',workspaceId:'other',sessionKey:'other-session',at:31});await wait(()=>!!f.document.querySelector('[data-inbox-id=reply-2]'));assert.equal(f.document.querySelector('.inbox-read').open,true);
+  assert.equal(source.workspaces.other.status,'in-progress');assert.ok(f.document.querySelector('.inbox-requests').textContent.includes('Need review'));
+ }finally{await f.close()}
+});
+
+test('완료되지 않은 done 세션은 열린 업무에 남고 workspace completed만 집중에서 빠진다',async()=>{
+ const source=snapshot();source.workspaces[w.id].agents[0].state='done';source.workspaces[w.id].agents[0].tool=null;
+ source.workspaces.completed={...structuredClone(w),id:'completed',name:'Completed task',status:'completed',agents:[{...w.agents[0],key:'completed-session',title:'Completed session',state:'done',tool:null}]};
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));assert.equal(f.document.querySelector('.focus-task-card').dataset.selectedWorkspace,w.id);
+  assert.equal(f.document.querySelector('.focus-task-card').dataset.selectedSession,w.agents[0].key);
+  assert.equal(f.document.querySelectorAll('.task-preview').length,0);assert.equal(f.document.querySelector('.task-next').disabled,true);
+  assert.equal(!!f.document.querySelector('.focus-task-card[data-selected-workspace="completed"]'),false);
+ }finally{await f.close()}
+});
+
+test('작업 목록 키보드는 행을 옮기되 Escape로 다음 업무로 바꾸지 않고 현재 초안 입력으로 돌아온다',async()=>{
+ const source=snapshot();source.workspaces[w.id].agents.push({...w.agents[0],key:'second',title:'Second session',state:'idle',tool:null});
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await wait(()=>f.document.querySelectorAll('.flow-work').length===2);const area=f.document.querySelector('.dk-composer textarea');area.value='Keep first draft';area.dispatchEvent(new f.window.Event('input'));
+  const selected=f.document.querySelector('.flow-work[aria-pressed=true]');selected.focus();
+  f.document.activeElement.dispatchEvent(new f.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(f.document.activeElement===area,true);assert.equal(f.document.querySelector('.focus-task-card').dataset.selectedSession,w.agents[0].key);assert.equal(area.value,'Keep first draft');
+ }finally{await f.close()}
+});
+
+test('집중과 그래프를 바로 오가도 각각의 초안과 집중 세션 주소를 보존한다',async()=>{
+ const source=snapshot();source.workspaces[w.id].agents.push({...w.agents[0],key:'second',title:'Second session',state:'idle',tool:null});
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));const area=f.document.querySelector('.dk-composer textarea');
+  area.value='First focus draft';area.dispatchEvent(new f.window.Event('input'));
+  f.document.querySelector('[data-flow-session=second]').click();area.value='Second focus draft';area.dispatchEvent(new f.window.Event('input'));
+  selectView(f,'Graph');area.value='Graph draft';area.dispatchEvent(new f.window.Event('input'));
+  selectView(f,'Focus');assert.equal(area.value,'Second focus draft');assert.equal(f.document.querySelector('.focus-task-card').dataset.selectedSession,'second');
+  f.document.querySelector('[data-flow-session="'+w.agents[0].key+'"]').click();assert.equal(area.value,'First focus draft');
+  selectView(f,'Graph');assert.equal(area.value,'Graph draft');
+ }finally{await f.close()}
+});
+
+test('설정 범위를 레포·주제·상태로 좁혀도 작성 중인 집중 세션과 초안을 바꾸지 않는다',async()=>{
+ const source=snapshot();source.workspaces[w.id].topic='build';source.repos[0].topics=[{id:'build',name:'Build',keywords:[]}];
+ const other={...structuredClone(w),id:'other',repoId:'other-repo',repo:'Other',topic:'design',agents:[{...w.agents[0],key:'other-session',state:'idle',tool:null}]};source.workspaces.other=other;source.repos.push({id:'other-repo',name:'Other',topics:[{id:'design',name:'Design',keywords:[]}],workspaceIds:['other']});
+ const f=await fixture('en',{'mock-new-user':true,'pod.prefs':{view:'focus',repo:w.repoId,lang:'en',hidden:['in-progress'],focusScope:'all'}},source);try{
+  const area=f.document.querySelector('.dk-composer textarea');area.value='Pinned while filtering';area.dispatchEvent(new f.window.Event('input'));
+  changeSetting(f,'focusScope','configured');await wait(()=>f.document.querySelector('.focus-task-card').dataset.selectedSession===w.agents[0].key);
+  assert.equal(area.value,'Pinned while filtering');assert.equal(f.document.querySelectorAll('[data-flow-session="other-session"]').length,0);
+  scopeMode(f,'topic');openSettings(f);const topic=f.document.querySelector('[data-topic-scope=\'["build"]\']');assert.ok(topic);topic.click();closeSettings(f);
+  assert.equal(f.document.querySelector('.focus-task-card').dataset.selectedSession,w.agents[0].key);assert.equal(area.value,'Pinned while filtering');
+ }finally{await f.close()}
+});
+
+test('형제 세션은 초안과 정확한 주소를 분리하고 전송 대기 중 선택을 잠근다',async()=>{
+ const source=snapshot();source.workspaces[w.id].agents.push({...w.agents[0],key:'sibling',title:'Sibling session',state:'idle',tool:null});
+ const f=await fixture('en',{'mock-new-user':true},source);try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));const area=f.document.querySelector('.dk-composer textarea');
+  area.value='First draft';area.dispatchEvent(new f.window.Event('input'));f.document.querySelector('[data-flow-session=sibling]').click();area.value='Sibling draft';area.dispatchEvent(new f.window.Event('input'));
+  f.deferSend();f.document.querySelector('.send').click();await wait(()=>f.calls.some(c=>c.name==='pod.session.send'));
+  f.document.querySelector('[data-flow-session="'+w.agents[0].key+'"]').click();assert.equal(f.document.querySelector('.focus-task-card').dataset.selectedSession,'sibling');
+  const sent=f.calls.find(c=>c.name==='pod.session.send');assert.equal(sent.input.workspaceId,w.id);assert.equal(sent.input.sessionKey,'sibling');
+  f.finishSend(new Error('held failure'));await wait(()=>!f.document.querySelector('.dk-error').hidden);assert.equal(area.value,'Sibling draft');
+  f.document.querySelector('[data-flow-session="'+w.agents[0].key+'"]').click();assert.equal(area.value,'First draft');
+ }finally{await f.close()}
+});
+
+test('전역 집중 초안 중 새 세션이 와도 자동 선택하거나 다른 세션으로 전송하지 않는다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true});try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));const area=f.document.querySelector('.dk-composer textarea');f.document.querySelector('.dk-focus-scope').click();
+  area.value='Keep global request';area.dispatchEvent(new f.window.Event('input'));const changed=snapshot();changed.workspaces[w.id].agents.push({...w.agents[0],key:'arrived',title:'Arrived session',state:'idle',tool:null});f.emit(changed);
+  await wait(()=>!!f.document.querySelector('[data-flow-session=arrived]'));assert.equal(area.value,'Keep global request');f.document.querySelector('.send').click();await wait(()=>f.calls.some(c=>c.name==='pod.control.send'));
+  const sent=f.calls.find(c=>c.name==='pod.control.send');assert.deepEqual(JSON.parse(JSON.stringify(sent.input.scope.targets)),[]);assert.equal(f.calls.some(c=>c.name==='pod.session.send'),false);
+ }finally{await f.close()}
+});
+
+test('불명확한 세션 재전송은 같은 요청 ID와 저장한 첨부를 재사용한다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true});try{
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));const area=f.document.querySelector('.dk-composer textarea');area.value='Retry with image';area.dispatchEvent(new f.window.Event('input'));
+  const file=new f.window.File(['image bytes'],'proof.png',{type:'image/png'});const paste=new f.window.Event('paste',{bubbles:true});Object.defineProperty(paste,'clipboardData',{value:{files:[file],getData:()=>''}});area.dispatchEvent(paste);
+  f.sessionReceipt('uncertain');f.document.querySelector('.send').click();await wait(()=>!f.document.querySelector('.dk-error').hidden);const first=f.calls.find(c=>c.name==='pod.session.send');assert.equal(f.savedImages(),1);
+  f.sessionReceipt('accepted');f.document.querySelector('.send').click();await wait(()=>f.calls.filter(c=>c.name==='pod.session.send').length===2);const second=f.calls.filter(c=>c.name==='pod.session.send')[1];
+  assert.equal(second.input.id,first.input.id);assert.equal(second.input.text,first.input.text);assert.equal(f.savedImages(),1);
  }finally{await f.close()}
 });

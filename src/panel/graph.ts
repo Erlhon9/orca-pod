@@ -74,7 +74,6 @@ export interface GraphHooks {
   closeTabs(handles: string[]): Promise<void>
   menuWorkspace(at: { x: number; y: number }, w: WorkspaceView, owner: Element): void
   groupBy(): 'topic' | 'status'
-  setGroupBy(v: 'topic' | 'status'): void
   /** 섹션 접기 상태. undefined 면 자동(카드가 많을 때 조용한 섹션은 접힘). */
   sectionState(key: string): 'open' | 'closed' | 'all' | undefined
   setSectionState(keys: string[], v: 'open' | 'closed' | 'all' | null): void
@@ -307,7 +306,6 @@ export function createGraph(hooks: GraphHooks) {
       icon('fit')
     )
   )
-  const groupSeg = h('div', { class: 'seg sm' })
   const resetPositionsBtn = h('button', { class: 'pill-btn g-autolayout', title: t('그래프 자동 정리'), onClick: () => {
     // 기록의 화면 정리는 현재 작업의 저장 위치를 변경하지 않는다.
     if(!hooks.readOnly?.())hooks.resetPositions()
@@ -364,34 +362,12 @@ export function createGraph(hooks: GraphHooks) {
     hooks.setSectionState(graphRevealKeys(next.workspace, current.snap, hooks.groupBy()), 'all')
     hooks.openWorkspace(next.workspace)
   })
-  const bar = h('div', { class: 'g-bar' }, groupSeg, foldBtn, attentionButton, resetPositionsBtn, sweepBtn)
+  const bar = h('div', { class: 'g-bar' }, foldBtn, attentionButton, resetPositionsBtn, sweepBtn)
   function renderBar(): void {
     const pending = attentionItems()
     attentionButton.hidden = pending.length === 0
     attentionButton.replaceChildren(icon('alert'), t('확인 필요 {n}', { n: pending.length }))
-    const mode = hooks.groupBy()
     sweepBtn.hidden=!!hooks.readOnly?.()
-    groupSeg.replaceChildren(
-      ...(
-        [
-          ['topic', t('주제별')],
-          ['status', t('상태별')]
-        ] as const
-      ).map(([id, label]) =>
-        h(
-          'button',
-          {
-            class: mode === id ? 'on' : '',
-            onClick: () => {
-              if (hooks.groupBy() === id) return
-              lastKey = ''
-              hooks.setGroupBy(id)
-            }
-          },
-          label
-        )
-      )
-    )
     const anyOpen = nodeEls.some((x) => x.n.kind === 'hub' && !x.n.collapsed)
     foldBtn.replaceChildren(icon(anyOpen ? 'fold' : 'unfold'), anyOpen ? t('모두 접기') : t('모두 펼치기'))
     if (!sweepArmed) {
@@ -401,7 +377,7 @@ export function createGraph(hooks: GraphHooks) {
       sweepBtn.replaceChildren(icon('broom'), t(`끝난 탭 {n}`, { n }))
     }
   }
-  const legend = h('div', { class: 'graph-legend' })
+  const legend = h('div', { class: 'graph-legend',hidden:true })
   wrap.append(tools, legend, bar)
 
   /** 이번에 그린 섹션들의 접기 키(모두 접기·펼치기용). */
@@ -634,7 +610,7 @@ export function createGraph(hooks: GraphHooks) {
 
   function sessionRow(w: WorkspaceView, a: AgentView): HTMLElement {
     // 줄 자체가 버튼이라 안에는 span 으로 둔다. 올렸을 때만 보인다.
-    const ref = h('span', { class: 'gc-ref', role: 'button', title: t('관제 입력창에 넣기') }, icon('sparkle'))
+    const ref = h('span', { class: 'gc-ref', role: 'button', title: t('관제 입력창에 넣기') }, icon('send'))
     ref.addEventListener('pointerdown', (ev) => ev.stopPropagation())
     ref.addEventListener('click', (ev) => {
       ev.stopPropagation()
@@ -894,6 +870,7 @@ export function createGraph(hooks: GraphHooks) {
     legend.replaceChildren(
       ...snap.statuses.filter((st) => used.includes(st)).map((st) => h('span', null, h('i', { style: { background: statusColor(st) } }), statusLabel(st)))
     )
+    legend.hidden=!legend.childElementCount
     renderBar()
   }
 

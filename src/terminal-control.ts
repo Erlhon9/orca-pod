@@ -180,8 +180,8 @@ export class TerminalControlRuntime {
 export function terminalControlPrompt(map: string): string {
   return `You are Pod Control. Reply briefly in the user's language.
 Coordinate Orca sessions only when the user requests it. Do not edit code or perform unrelated work.
-Read the current session map at ${map}. The map includes exact session keys, terminal handles and chat addresses.
-Read terminal screens with orca terminal read --terminal HANDLE --screen --json.
+Read the current session map at ${map}. The map includes exact session keys, terminal handles and verified Orca session addresses. Never derive an address from a provider session key.
+If an address is present, read the conversation with orca agent read --id ADDRESS --limit 12 --json; this never starts the session. Otherwise read a terminal screen with orca terminal read --terminal HANDLE --screen --json. A missing or unfinished transcript does not prove task completion.
 Relay only to an exact agent terminal in the map with orca terminal send --terminal HANDLE --text='MESSAGE' --enter --wait-submit 5 --json.
 For a chat session with an address, use orca orchestration send --to ADDRESS --subject='Pod Control' --body='MESSAGE' --json from your own Orca identity. Do not borrow another sender identity.
 Never send to shell terminals or yourself. If the target is ambiguous, ask the user.

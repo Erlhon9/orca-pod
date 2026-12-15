@@ -21,6 +21,8 @@ export interface Attach {
   /** 붙인 사진 줄(없으면 숨김). */
   tray: HTMLElement
   count(): number
+  /** 같은 첨부 초안은 저장된 임시 경로가 달라도 같은 요청으로 식별한다. */
+  key(): string
   /** 사진을 저장하고 보낼 본문(경로 + 지시)을 만든다. */
   compose(body: string): Promise<string>
   /** 사진을 파일 없이 그대로(base64) 꺼낸다. */
@@ -65,6 +67,7 @@ export function attachments(
 ): Attach {
   guardWindowDrop()
   const items: AttachmentDraftItem[] = []
+  const fileKeys=new WeakMap<File,number>();let fileSequence=0
   let locked = false
   const tray = h('div', { class: 'attach-tray', hidden: true })
   // 문서에 붙이지 않은 파일 입력도 click() 으로 고르기 창이 열린다.
@@ -140,6 +143,7 @@ export function attachments(
     button,
     tray,
     count: () => items.length,
+    key:()=>items.map(item=>{if(!fileKeys.has(item.file))fileKeys.set(item.file,++fileSequence);return fileKeys.get(item.file)}).join(','),
     async compose(body) {
       const paths: string[] = []
       for (const it of items) {

@@ -6,7 +6,7 @@ export interface PodStorage {
   keys?():Promise<string[]>
   delete?(key:string):Promise<unknown>
 }
-const owned=(key:string)=>key==='control-session'||key.startsWith('control-session-')||key==='control-handoff'||key==='pod.control-turns.v1'||key==='pod.control-watch.v1'||key.startsWith('pod.briefing.v1.')||key==='pod.progress.v1'||key.startsWith('pod.progress.v1.page.')
+const owned=(key:string)=>key==='control-session'||key.startsWith('control-session-')||key==='control-handoff'||key==='pod.control-turns.v1'||key==='pod.control-watch.v1'||key.startsWith('pod.briefing.v1.')||key==='pod.attention.v1'||key==='pod.inbox.v1'||key==='pod.session-messages.v1'||key==='pod.progress.v1'||key.startsWith('pod.progress.v1.page.')
 const marker='pod.gzip-json.v1'
 /** 패널이 직접 쓰는 설정·작업 메모는 그대로 두고, 워커 전용 기록만 무손실 압축한다. */
 export function packedStorage(storage:PodStorage):PodStorage {
