@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.1
+
+Pending review; not released.
+
+- Keep Inbox in a height-limited window with two-line previews and expandable full messages. Mark currently unread notifications as read in one atomic update; leave native requests untouched.
+- Allow switching from dated history to Focus by explicitly returning to current work first. Inbox Continue work also clears historical context.
+
+- Add an optional Task race in Focus, disabled by default and controlled in Settings → Display.
+- Compare manually entered task estimates with proportional bars; show unknown estimates explicitly without inventing durations or completion progress.
+- Move tasks earlier or later with keyboard-accessible buttons. Next task follows the same manual order; restore the recommended order when needed.
+- Mark the selected task with an animated car and meadow, city, or evening scenery. Respect reduced-motion preferences and animate queue reordering.
+- Preserve estimates, order, and the enabled setting across reopening. Keep historical browsing read-only and leave existing task completion semantics intact.
+- This version visualizes the existing recommendation queue. Automatic time estimation and agent-generated schedule application are not included.
+
 ## 0.7.0
 
 Released 2026-12-15. Pod now brings unfinished work, direct session input, and important updates into one place.

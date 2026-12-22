@@ -5535,3 +5535,26 @@ button.work-priority:hover { border-color:currentColor; }
 .inbox-empty { padding:24px 0;color:var(--muted);font-size:13px; }
 @media(max-width:780px){.focus-task-card { padding:18px;gap:15px; }.focus-task-card .focus-question { font-size:20px; }}
 @media(max-width:420px){.focus-task-card { padding:14px; }.task-actions { gap:10px; }.task-actions > button { font-size:11px; }.inbox-open { padding-inline:4px;font-size:11px; }.task-latest { font-size:12px; }.inbox-item-actions { flex-wrap:wrap; }}
+
+/* 선택형 작업 레이스: 막대는 예상 시간이며 완료율을 나타내지 않는다. */
+.task-race{padding:16px;margin-bottom:14px;border:1px solid var(--border);border-radius:12px;display:grid;gap:10px}
+.race-heading{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.race-heading small{opacity:.7}
+.race-scene{position:relative;height:84px;overflow:hidden;border-radius:9px;background:linear-gradient(#bce6e4,#e8f2d3);isolation:isolate}
+.race-city{background:linear-gradient(#b7d5ef,#e5d9ed)}.race-night{background:linear-gradient(#343e69,#8f91b8)}
+.race-scene:before{content:'';position:absolute;inset:35px -40px 14px;background:repeating-linear-gradient(90deg,#567d7166 0 25px,transparent 25px 55px);transform:skewY(-5deg);animation:race-land 6s linear infinite}
+.race-road{position:absolute;bottom:0;left:0;right:0;height:17px;background:#4a5263;border-top:2px dashed #f5df9b}
+.race-car{position:absolute;bottom:12px;left:22%;font-size:32px;z-index:1;animation:race-bounce .6s ease-in-out infinite alternate;transform:scaleX(-1)}
+.race-cloud{position:absolute;top:3px;right:20%;font-size:30px;color:white}
+.race-row{display:flex;gap:5px;align-items:center;min-width:0}.race-task{position:relative;overflow:hidden;flex:1;min-width:0;text-align:left;padding:10px;border:1px solid var(--border);border-radius:7px;background:transparent;color:inherit}
+.race-task[aria-pressed=true]{outline:2px solid var(--accent)}.race-fill{position:absolute;inset:0 auto 0 0;background:#729ed844;transition:width .28s}.race-name{position:relative;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.race-row input{width:56px;min-width:0}.race-row>.quiet{padding:4px}
+@keyframes race-land{to{translate:-55px 0}}@keyframes race-bounce{to{translate:0 -3px}}
+@media(prefers-reduced-motion:reduce){.race-scene:before,.race-car{animation:none}.race-fill{transition:none}}
+
+/* 알림함은 작은 창 안에서 목록만 스크롤한다. */
+.sheet.inbox-sheet{max-width:560px;max-height:min(620px,76dvh);display:flex;flex-direction:column;overflow:hidden;margin-bottom:12px}
+.inbox-sheet>h2,.inbox-sheet>.sheet-actions{flex:none}
+.inbox-sheet .inbox-list{overflow-y:auto;min-height:0;overscroll-behavior:contain;padding-right:4px}
+.inbox-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;top:0;z-index:1;background:var(--popover);padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}
+.inbox-item{padding:12px 0}.inbox-item-top strong{font-size:12px}.inbox-preview{font-size:12px;line-height:1.5;margin:8px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.inbox-item-body{margin:6px 0;font-size:12px}.inbox-item-body>summary{cursor:pointer;color:var(--muted);font-size:11px}.inbox-item-actions{font-size:11px}

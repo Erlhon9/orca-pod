@@ -1,3 +1,4 @@
+import { readRacePlan, type RacePlan } from '../task-race'
 // Pod 패널: 요약 → 지금 움직이는 에이전트 → 디렉토리별 워크스페이스(상태별) / 에이전트 / 그래프.
 import { currentLang, langPersisted, langPref, normalizePref, setLangPref, t, tt, type LangPref } from './i18n'
 import { applyAppearance, readAppearance, type Appearance } from './appearance'
@@ -68,6 +69,8 @@ const state = {
   scopeMode: 'repo' as 'repo' | 'topic',
   focusScope: 'all' as 'all' | 'configured',
   showReminders: true,
+  taskRace: false,
+  racePlan: {order:[],minutes:{}} as RacePlan,
   topicScope: null as string | null,
   controlPosition: 'bottom' as ControlPosition,
   priorityLevel:null as PriorityLevel|null,
@@ -1050,6 +1053,7 @@ const VIEWS: { id: View; label: string; icon: string }[] = [
 ]
 
 function setView(v: View): void {
+  if(v!=='graph'&&progress.isHistory())progress.returnToCurrent()
   if (detail.isOpen()) {
     detail.dispose()
     graph.select(null)
@@ -1077,6 +1081,7 @@ function openSettings(): void {
   openSheet({title:t('설정'),className:'settings-page',footerHint:false,submitLabel:t('닫기'),onSubmit:()=>{},body:[
     h('section',{class:'settings-section'},h('h3',null,t('화면')),
       row(t('테마'),select('appearance',state.appearance,[['system',t('시스템 설정')],['dark',t('다크')],['light',t('라이트')]],value=>{state.appearance=readAppearance(value);applyAppearance(state.appearance);void savePrefs()})),
+      row(t('작업 레이스'),select('taskRace',state.taskRace?'on':'off',[['on',t('켜짐')],['off',t('꺼짐')]],value=>{state.taskRace=value==='on';void savePrefs();controller.update()})),
       row(t('언어'),select('language',state.language,[['auto',t('자동')],['ko','한국어'],['en','English']],value=>{state.language=normalizePref(value);void savePrefs()}),t('패널을 다시 불러올 때 적용')), // i18n-skip: language names
       h('div',{class:'settings-field'},h('span',null,t('기본 화면')),h('div',{class:'toolbar settings-views'},viewSeg)),dashboard.settings()),
     h('section',{class:'settings-section'},h('h3',null,t('작업 범위')),
@@ -1113,10 +1118,10 @@ function renderTop(): void {
   const nextViewSegmentKey=state.view+'|'+progress.isHistory()+'|'+currentLang()
   if(nextViewSegmentKey!==viewSegmentKey){
   mainViews.replaceChildren(...VIEWS.filter(v=>v.id==='focus'||v.id==='graph').map(v=>
-    h('button',{type:'button',class:state.view===v.id?'on':'','data-view':v.id,'aria-pressed':String(state.view===v.id),disabled:progress.isHistory()&&v.id!=='graph',onClick:()=>setView(v.id)},icon(v.icon),v.label)))
+    h('button',{type:'button',class:state.view===v.id?'on':'','data-view':v.id,'aria-pressed':String(state.view===v.id),onClick:()=>setView(v.id)},icon(v.icon),v.label)))
   viewSeg.replaceChildren(
     ...VIEWS.map((v) =>
-      h('button', { class: state.view === v.id ? 'on' : '',disabled:progress.isHistory()&&v.id!=='graph', role: 'tab', 'aria-selected': String(state.view === v.id), onClick: () => setView(v.id) }, icon(v.icon), v.label)
+      h('button', { class: state.view === v.id ? 'on' : '', role: 'tab', 'aria-selected': String(state.view === v.id), onClick: () => setView(v.id) }, icon(v.icon), v.label)
     )
   )
     viewSegmentKey=nextViewSegmentKey
@@ -1828,6 +1833,8 @@ const controller = createController({
   openSettings,
   includesFocusWorkspace:(id,allowMissing=false)=>{const current=ws(id);return current?state.focusScope==='all'||inScope(current)&&shownStatus(current)&&(!state.priorityLevel||priorityOf(current)?.level===state.priorityLevel):allowMissing&&state.focusScope==='all'},
   showReminders:()=>state.showReminders,
+  race:()=>({enabled:state.taskRace,plan:state.racePlan}),
+  changeRace:plan=>{state.racePlan=plan;void savePrefs();controller.update()},
   attentionChanged:value=>inbox.receiveAttention(value),
   source: (w, a) => {
     controller.el.classList.remove('reading')
@@ -1843,7 +1850,7 @@ const controller = createController({
 })
 
 const inbox=createInbox({call,snapshot:()=>state.snap,
- select:(id,key)=>{const w=ws(id);if(!w||key&&!w.agents.some(a=>a.key===key)){toast(t('선택한 대상을 찾을 수 없어요. 다시 선택해 주세요.'),'err');return}state.view='focus';state.focusScope='all';void savePrefs();renderTop();renderBody();controller.focusWork({workspaceId:id,sessionKey:key});controller.focus()},
+ select:(id,key)=>{const w=ws(id);if(!w||key&&!w.agents.some(a=>a.key===key)){toast(t('선택한 대상을 찾을 수 없어요. 다시 선택해 주세요.'),'err');return}progress.returnToCurrent();state.view='focus';state.focusScope='all';void savePrefs();renderTop();renderBody();controller.focusWork({workspaceId:id,sessionKey:key});controller.focus()},
  source:item=>{const w=ws(item.workspaceId);if(w)detail.open(w.id,item.sessionKey??undefined,undefined,{host:detailHost()})}
 })
 
@@ -2027,6 +2034,8 @@ function savePrefs(): Promise<void> {
     scopeMode: state.scopeMode,
     focusScope: state.focusScope,
     showReminders: state.showReminders,
+    taskRace:state.taskRace,
+    racePlan:{order:[...state.racePlan.order],minutes:{...state.racePlan.minutes}},
     topicScope: state.topicScope,
     controlPosition: state.controlPosition,
     priorityLevel:state.priorityLevel,
@@ -2077,6 +2086,8 @@ async function loadPrefs(): Promise<void> {
     if (p.focusScope === 'all' || p.focusScope === 'configured') state.focusScope = p.focusScope
     if (typeof p.showReminders === 'boolean') state.showReminders = p.showReminders
     if (typeof p.topicScope === 'string' && p.topicScope.length <= 2000) state.topicScope = p.topicScope
+    state.taskRace=p.taskRace===true
+    state.racePlan=readRacePlan(p.racePlan)
     state.controlPosition=readControlPosition(p.controlPosition)
     state.priorityLevel=['P0','P1','P2'].includes(p.priorityLevel)?p.priorityLevel:null
     if (p.groupBy === 'topic' || p.groupBy === 'status') state.groupBy = p.groupBy

@@ -15,14 +15,16 @@ export function createInbox(api:{call<T>(name:string,input?:unknown,quiet?:boole
   button.replaceChildren(icon('bell'),h('span',null,t('알림')),h('span',{class:'inbox-count',hidden:!n&&!error,'aria-live':'polite'},error?'!':String(n)))
   button.classList.toggle('has-unread',!!n||!!error);button.setAttribute('aria-label',error?t('알림을 불러오지 못했습니다'):t('알림 {n}개',{n}))
   if(!body?.isConnected)return
-  const scroll=body.scrollTop,readOpen=body.querySelector<HTMLDetailsElement>('.inbox-read')?.open??false
+  const scroll=body.scrollTop,expanded=new Set([...body.querySelectorAll<HTMLDetailsElement>('.inbox-item-body[open]')].map(node=>node.dataset.itemId)),readOpen=body.querySelector<HTMLDetailsElement>('.inbox-read')?.open??false
   body.replaceChildren()
+  body.append(h('div',{class:'inbox-toolbar'},h('span',null,t('안 읽은 알림 {n}개',{n:view.unread})),h('button',{type:'button',class:'quiet inbox-mark-all',disabled:busy||!view.unread,onClick:()=>void markAll()},t('전체 읽음'))))
   if(error)body.append(h('p',{class:'inbox-error',role:'alert'},error),h('button',{type:'button',class:'quiet',onClick:()=>void refresh()},t('다시 시도')))
   if(attention.length)body.append(h('section',{class:'inbox-requests'},h('h3',null,t('확인이 필요한 요청')),...attention.map(item=>h('article',{class:'inbox-request'},h('strong',null,tt(item.title)),h('small',null,api.snapshot()?.workspaces[item.workspaceId]?.name??''),h('button',{type:'button',class:'quiet',disabled:!available(item.workspaceId,item.sessionKey),onClick:()=>{close();api.source(item)}},t('원문 보기'),icon('chevron'))))))
   const row=(item:InboxItem)=>h('article',{class:'inbox-item','data-inbox-id':item.id,'data-read':String(item.read)},
    h('div',{class:'inbox-item-top'},h('strong',null,tt(item.title)),h('time',null,agoFull(item.at))),
    h('small',null,item.workspaceId?api.snapshot()?.workspaces[item.workspaceId]?.name??t('현재 작업을 찾지 못했습니다'):''),
-   h('div',{class:'inbox-item-body'},markdown(item.body)),
+   h('p',{class:'inbox-preview'},item.body.replace(/[#*`]/g,'').replace(/\s+/g,' ').slice(0,180)),
+   h('details',{class:'inbox-item-body','data-item-id':item.id,open:expanded.has(item.id)},h('summary',null,t('내용 보기')),markdown(item.body)),
    h('div',{class:'inbox-item-actions'},h('button',{type:'button',class:'quiet',disabled:busy||!available(item.workspaceId,item.sessionKey),onClick:async()=>{if(!item.read&&!await mark(item,true))return;close();api.select(item.workspaceId!,item.sessionKey)}},t('업무 이어가기'),icon('chevron')),
     h('button',{type:'button',class:'quiet inbox-mark',disabled:busy,onClick:()=>void mark(item,!item.read)},item.read?t('안 읽음으로'):t('읽음으로'))))
   const unread=view.items.filter(item=>!item.read),read=view.items.filter(item=>item.read)
@@ -36,6 +38,15 @@ export function createInbox(api:{call<T>(name:string,input?:unknown,quiet?:boole
   busy=true;render()
   try{view=await api.call<InboxView>('pod.inbox.change',{id:item.id,read},true);error='';return true}
   catch{error=t('알림 상태를 저장하지 못했습니다');return false}
+  finally{busy=false;render()}
+ }
+ async function markAll(){
+  if(busy)return
+  const ids=view.items.filter(item=>!item.read).map(item=>item.id)
+  if(!ids.length)return
+  busy=true;render()
+  try{view=await api.call<InboxView>('pod.inbox.change',{ids,read:true},true);error=''}
+  catch{error=t('알림 상태를 저장하지 못했습니다')}
   finally{busy=false;render()}
  }
  async function refresh(){

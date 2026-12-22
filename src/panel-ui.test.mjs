@@ -1396,3 +1396,53 @@ test('불명확한 세션 재전송은 같은 요청 ID와 저장한 첨부를 �
   assert.equal(second.input.id,first.input.id);assert.equal(second.input.text,first.input.text);assert.equal(f.savedImages(),1);
  }finally{await f.close()}
 });
+
+test('작업 레이스는 선택형이며 시간·수동 순서가 저장되고 다음 업무와 재시작에 반영된다',async()=>{
+ const source=snapshot();source.workspaces.second={...structuredClone(w),id:'second',name:'Second task',agents:[{...w.agents[0],key:'second-session',title:'Second session',updatedAt:10}]};
+ const f=await fixture('en',{'mock-new-user':true},source);let saved;
+ try{
+  assert.equal(f.document.querySelector('.task-race'),null);
+  changeSetting(f,'taskRace','on');await wait(()=>!!f.document.querySelector('.task-race'));
+  assert.equal(f.document.querySelectorAll('.race-row').length,2);
+  const input=f.document.querySelector('.race-row input');input.value='35';input.dispatchEvent(new f.window.Event('change'));
+  await wait(()=>f.document.querySelector('.race-heading').textContent.includes('35 min'));
+  f.document.querySelector('[aria-label="Move later"]').click();
+  assert.ok(f.document.querySelector('.race-name').textContent.includes('Second session'));
+  f.document.querySelector('.task-next').click();assert.equal(f.document.querySelector('.focus-task-card').dataset.selectedWorkspace,'second');
+  await wait(()=>f.stored['pod.prefs']?.racePlan?.order?.length===2);saved=structuredClone(f.stored['pod.prefs']);
+  changeSetting(f,'taskRace','off');assert.equal(f.document.querySelector('.task-race'),null);
+  assert.equal(f.calls.some(c=>/session.send|control.send/.test(c.name)),false);
+ }finally{await f.close()}
+ const reopened=await fixture('en',{'pod.prefs':saved},source);try{
+  assert.ok(reopened.document.querySelector('.race-name').textContent.includes('Second session'));
+  assert.equal(reopened.document.querySelectorAll('.race-row input')[1].value,'35');
+  reopened.document.querySelector('.task-race>button').click();assert.ok(reopened.document.querySelector('.race-name').textContent.includes('Example session'));
+ }finally{await reopened.close()}
+});
+
+test('알림은 접힌 본문과 전체 읽음을 제공하고 실패 시 읽음으로 바꾸지 않으며 요청은 남긴다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true});try{
+  const request={id:'approval',kind:'approval',title:'Need approval',workspaceId:w.id,sessionKey:w.agents[0].key};f.attention({current:request,items:[request],recent:[],snoozed:0});
+  for(const id of ['one','two'])await f.inbox({id,kind:'reply',title:'Reply',body:'Long response '.repeat(100),workspaceId:w.id,sessionKey:w.agents[0].key,at:30});
+  f.document.querySelector('.inbox-open').click();await wait(()=>f.document.querySelectorAll('.inbox-item').length===2);
+  assert.equal(f.document.querySelector('.inbox-item-body').open,false);assert.ok(f.document.querySelector('.inbox-preview').textContent.length<=180);
+  f.fail(true);f.document.querySelector('.inbox-mark-all').click();await wait(()=>!!f.document.querySelector('.inbox-error'));assert.equal(f.document.querySelectorAll('.inbox-item[data-read=false]').length,2);
+  f.fail(false);f.document.querySelector('.inbox-mark-all').click();await wait(()=>f.document.querySelectorAll('.inbox-item[data-read=false]').length===0);
+  assert.ok(f.document.querySelector('.inbox-requests').textContent.includes('Need approval'));assert.equal(f.document.querySelector('.inbox-mark-all').disabled,true);
+  assert.equal(f.calls.some(c=>/setStatus|session.send|control.send/.test(c.name)),false);
+ }finally{await f.close()}
+});
+
+test('날짜 기록에서 집중을 누르면 현재로 돌아와 입력을 재개할 수 있다',async()=>{
+ const f=await fixture('en');try{
+  f.document.querySelector('.progress-today').click();await wait(()=>f.document.querySelector('.progress-strip').dataset.history==='true');
+  const focus=f.document.querySelector('.main-views [data-view=focus]');assert.equal(focus.disabled,false);focus.click();
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));assert.equal(f.document.querySelector('.task-compose').disabled,false);
+  selectView(f,'Graph');assert.equal(f.document.querySelector('.progress-strip').dataset.history,'false');
+  f.document.querySelector('.progress-today').click();await wait(()=>f.document.querySelector('.progress-strip').dataset.history==='true');
+  await f.inbox({id:'history-reply',kind:'reply',title:'Reply',body:'Continue current work',workspaceId:w.id,sessionKey:w.agents[0].key,at:50});
+  f.document.querySelector('.inbox-open').click();await wait(()=>!!f.document.querySelector('[data-inbox-id=history-reply]'));
+  f.document.querySelector('[data-inbox-id=history-reply] .inbox-item-actions button').click();await wait(()=>!!f.document.querySelector('.focus-task-card'));assert.equal(f.document.querySelector('.task-compose').disabled,false);
+  assert.equal(f.calls.some(c=>/session.send|control.send|launchAgent/.test(c.name)),false);
+ }finally{await f.close()}
+});

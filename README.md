@@ -2,13 +2,15 @@
 
 **Pick up the next piece of work. Keep every agent in view.**
 
-Version **0.7.0** · [Release notes](CHANGELOG.md#070)
+Version **0.7.1** · [Release notes](CHANGELOG.md#071)
 
 ![Pod graph with fictional example workspaces](images/graph.jpg)
 
 Pod brings unfinished work, its next step, and the session input together. Continue planning or development in the current session, check new results in Inbox, or use Control to reorganize work. The graph, board, and dashboard remain available for the wider view.
 
 ## What you can do
+
+- **See your task queue as a race.** Enable **Task race** in Settings → Display (off by default). Compare manually entered estimates in minutes, move tasks earlier or later, and keep Next task in the same order. Unknown estimates stay unknown. A small car and changing scenery mark the selected task; they do not measure completion. Order and estimates survive reopening, and motion respects your system preference. Restore the recommended order at any time.
 
 - **Keep the surface quiet.** Open Settings from the gear for language, System/Dark/Light appearance, the default view, repository/topic scope, grouping, visible statuses, dashboard widgets, and Control preferences. The main view keeps the current work and prompt; settings changes preserve your draft.
 - **Continue unfinished work.** Focus presents a session with its latest request, readable reply, and a suggested next step. Saved next steps and explicit next actions in replies appear first; otherwise the card explains what to review or continue. Write a plan, question, or instruction directly to that exact session. Work remains open until its workspace is explicitly completed, even when the agent has stopped, a PR has merged, or there is no unanswered question. **Next task** changes the card without completing or dismissing it.

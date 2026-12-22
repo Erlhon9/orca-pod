@@ -1,3 +1,5 @@
+import { raceTasks, type RacePlan } from '../task-race'
+import { taskRace } from './task-race'
 // 그래프에서 선택한 작업의 맥락과 질문·지시를 한 관제에서 이어간다.
 import { currentLang, t, tt } from './i18n'
 import { CONTROL_AGENTS, type ControlProvider, type ControlAgentOption } from '../control-agents'
@@ -36,6 +38,8 @@ export interface ControllerApi {
   reviewTopics(plan: TopicPlan): void
   openSettings(): void
   includesFocusWorkspace(id:string,allowMissing?:boolean):boolean
+  race?():{enabled:boolean;plan:RacePlan}
+  changeRace?(plan:RacePlan):void
   showReminders():boolean
   watchScope(): WatchScope
   history?():{key:string;empty?:boolean;content():HTMLElement}|null
@@ -149,7 +153,8 @@ export function createController(api: ControllerApi) {
   const hasDraft=()=>!!area.value.trim()||pics.count()>0||sending
   const refreshFocusIfNeeded=()=>{reconcileFocusTarget();renderAttention();renderTargets();syncSend()}
   function currentDraftKey():string {return focusMode?(focusGlobal?'focus-global':focusTarget?`focus-work:${scopeKey([focusTarget])}`:'focus-global'):scopeKey(targets)}
-  const taskQueue=()=>focusTasks(Object.values(api.snap()?.workspaces??{}).filter(w=>api.includesFocusWorkspace(w.id)),api.memory,api.priority)
+  const baseTaskQueue=()=>focusTasks(Object.values(api.snap()?.workspaces??{}).filter(w=>api.includesFocusWorkspace(w.id)),api.memory,api.priority)
+  const taskQueue=()=>{const tasks=baseTaskQueue(),race=api.race?.();return race?.enabled?raceTasks(tasks,race.plan):tasks}
   function reconcileFocusTarget():void {
     if(!focusMode||focusGlobal||hasDraft())return
     const resolved=focusTarget?resolveTarget(api.snap(),focusTarget):null
@@ -243,7 +248,7 @@ export function createController(api: ControllerApi) {
     const refs=[attention.current,...attention.recent].filter((v):v is AttentionItem=>!!v).map(item=>{
       const w=snapshot?.workspaces[item.workspaceId];return [w?.id,w?.repo,w?.name,w?.agents.map(a=>[a.key,a.title])]
     })
-    const next=JSON.stringify([focusMode,focusTarget,attention,attentionError,sending,!!api.history?.(),!!snapshot,totalSessions,workspaces.map(w=>[w.id,w.name,w.repo,w.status,w.lastActivityAt,w.pr,w.comment,api.memory(w.id),api.priority(w),w.agents.map(a=>[a.key,a.title,a.state,a.prompt,a.lastMessage,a.updatedAt])]),refs])
+    const next=JSON.stringify([api.race?.(),focusMode,focusTarget,attention,attentionError,sending,!!api.history?.(),!!snapshot,totalSessions,workspaces.map(w=>[w.id,w.name,w.repo,w.status,w.lastActivityAt,w.pr,w.comment,api.memory(w.id),api.priority(w),w.agents.map(a=>[a.key,a.title,a.state,a.prompt,a.lastMessage,a.updatedAt])]),refs])
     if(next===attentionSig)return
     attentionSig=next
     const scroll=content.scrollTop
@@ -252,9 +257,12 @@ export function createController(api: ControllerApi) {
     const focusedRow=focused?.matches('.flow-work')?[focused.dataset.flowWorkspace,focused.dataset.flowSession]:null
     const focusKey=focused?.dataset.focusKey
     for(const details of attentionBox.querySelectorAll<HTMLDetailsElement>('[data-disclosure]'))disclosures.set(details.dataset.disclosure!,details.open)
+    const racePositions=new Map([...attentionBox.querySelectorAll<HTMLElement>('[data-race-key]')].map(node=>[node.dataset.raceKey!,node.getBoundingClientRect().top]))
     attentionBox.replaceChildren()
     if(!focusMode) return
     if(attentionError) attentionBox.append(h('div',{class:'dk-attention-error',role:'status'},attentionError))
+    const race=api.race?.()
+    if(race?.enabled&&!api.history?.())attentionBox.append(taskRace(taskQueue(),race.plan,focusTarget?taskKey(focusTarget.workspaceId,focusTarget.sessionKey):null,sending,task=>changeFocusTarget({workspaceId:task.work.id,sessionKey:task.agent?.key??null}),plan=>api.changeRace?.(plan)))
     attentionBox.append(...workFocus({attention,snapshot,workspaces,tasks:taskQueue(),selected:focusTarget,
       select:target=>changeFocusTarget(target),next:nextTask,settings:api.openSettings,
       compose:()=>{if(focusGlobal)changeFocusTarget(focusTarget);area.focus()},reorganize:()=>useControl(true),
@@ -262,6 +270,7 @@ export function createController(api: ControllerApi) {
       const w=api.snap()?.workspaces[item.workspaceId]
       if(w)api.source(w,item.sessionKey?w.agents.find(a=>a.key===item.sessionKey):undefined)
     }}))
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches)for(const node of attentionBox.querySelectorAll<HTMLElement>('[data-race-key]')){const previous=racePositions.get(node.dataset.raceKey!);if(previous!==undefined&&typeof node.animate==='function')node.animate([{transform:`translateY(${previous-node.getBoundingClientRect().top}px)`},{transform:'translateY(0)'}],{duration:280,easing:'ease-out'})}
     // 새 소식은 인박스에서 알린다. 입력 중인 작업을 다른 카드로 교체하지 않는다.
     for(const details of attentionBox.querySelectorAll<HTMLDetailsElement>('[data-disclosure]'))if(disclosures.has(details.dataset.disclosure!))details.open=disclosures.get(details.dataset.disclosure!)!
     const selectedRow=attentionBox.querySelector('.flow-work[aria-pressed=true]');const completed=selectedRow?.closest<HTMLDetailsElement>('.flow-completed');if(completed)completed.open=true

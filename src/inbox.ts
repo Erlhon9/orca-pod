@@ -90,11 +90,15 @@ export class InboxRepository {
     return changed
   })}
   async view():Promise<InboxView>{return this.serial(async()=>{const root=await this.load(),items=[...root.items].sort((a,b)=>b.at-a.at||b.id.localeCompare(a.id));return {items,unread:items.filter(i=>!i.read).length}})}
-  async change(input:{id:string;read:boolean}):Promise<InboxView>{return this.serial(async()=>{
-    if(!input||typeof input.id!=='string'||input.id.length>300||typeof input.read!=='boolean')throw new Error('알림 상태를 확인하세요')
-    const root=structuredClone(await this.load()),item=root.items.find(i=>i.id===input.id);if(!item)throw new Error('알림을 찾지 못했습니다')
-    if(item.read!==input.read){item.read=input.read;await this.save(root)}
-    else this.root=root
+  async change(input:{id:string;read:boolean}|{ids:string[];read:true}):Promise<InboxView>{return this.serial(async()=>{
+    if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('알림 상태를 확인하세요')
+    const bulk='ids' in input
+    if(bulk?Object.keys(input).some(k=>!['ids','read'].includes(k))||input.read!==true||!Array.isArray(input.ids)||input.ids.length>MAX_ITEMS||input.ids.some(id=>typeof id!=='string'||!id||id.length>300):Object.keys(input).some(k=>!['id','read'].includes(k))||typeof input.id!=='string'||input.id.length>300||typeof input.read!=='boolean')throw new Error('알림 상태를 확인하세요')
+    const root=structuredClone(await this.load()),ids=new Set(bulk?input.ids:[input.id])
+    if(!bulk&&!root.items.some(item=>ids.has(item.id)))throw new Error('알림을 찾지 못했습니다')
+    let changed=false
+    for(const item of root.items)if(ids.has(item.id)&&item.read!==input.read){item.read=input.read;changed=true}
+    if(changed)await this.save(root);else this.root=root
     const items=[...root.items].sort((a,b)=>b.at-a.at||b.id.localeCompare(a.id));return {items,unread:items.filter(i=>!i.read).length}
   })}
   async record(input:unknown):Promise<boolean>{return this.serial(async()=>{const item=validRecord(input),root=structuredClone(await this.load()),changed=this.append(root,item,`record:${item.id}`);if(changed)await this.save(root);else this.root=root;return changed})}

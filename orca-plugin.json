@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "pod",
   "name": "Pod",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Continue unfinished work across Orca sessions and keep important updates in view",
   "cover": {
     "path": "images/graph.jpg",

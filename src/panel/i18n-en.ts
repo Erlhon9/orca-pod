@@ -1,6 +1,21 @@
 // 영어 사전. 키는 한국어 원문(i18n.ts 의 t() 에 넘기는 문구와 정확히 같아야 한다), 값은 영어. `{이름}` 자리표시자는 그대로 둔다.
 // 워커가 보내는 오류·메모 문구(worker.ts·runtime.ts·transcript.ts·model.ts)도 패널이 표시할 때 번역하므로 여기에 둔다.
 export const EN: Record<string, string> = {
+  "안 읽은 알림 {n}개": "{n} unread notifications",
+  "전체 읽음": "Mark all as read",
+  "내용 보기": "View content",
+
+  "작업 레이스": "Task race",
+  "예상 {n}분 · 미정 {u}개": "Estimated {n} min · {u} unknown",
+  "선택한 업무: {name}": "Selected task: {name}",
+  "업무를 선택하세요": "Select a task",
+  "미정": "Unknown",
+  "{name} 예상 시간(분)": "{name} estimated minutes",
+  "분": "min",
+  "앞으로 이동": "Move earlier",
+  "뒤로 이동": "Move later",
+  "추천 순서로 복원": "Restore recommended order",
+
   "이어서 할 일": "Continue working",
   "최근 요청": "Latest request",
   "최근 답변": "Latest reply",
