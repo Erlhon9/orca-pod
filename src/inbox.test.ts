@@ -41,3 +41,14 @@ test('같은 PR도 success에서 pending을 거쳐 다시 success가 되면 검�
 test('이미 병합된 PR의 검사 변화는 병합 알림을 반복하지 않는다',async()=>{const repo=new InboxRepository(storage()),source=snap();await repo.observe(source);source.at++;source.workspaces.w.pr!.state='merged';await repo.observe(source);source.at++;source.workspaces.w.pr!.checks='success';await repo.observe(source);const items=(await repo.view()).items;assert.equal(items.filter(i=>i.kind==='pr-merged').length,1);assert.equal(items.filter(i=>i.kind==='pr-checks').length,1)})
 test('같은 업무에 다른 병합 PR이 연결되면 새 PR의 상태도 기록한다',async()=>{const repo=new InboxRepository(storage()),source=snap();source.workspaces.w.pr!.state='merged';await repo.observe(source);source.at++;source.workspaces.w.pr!.number=2;await repo.observe(source);assert.equal((await repo.view()).items.filter(i=>i.kind==='pr-merged').length,1)})
 test('완료에서 진행으로 돌아왔다가 다시 완료되면 완료 상태 변화를 다시 기록한다',async()=>{const repo=new InboxRepository(storage()),source=snap();await repo.observe(source);source.at++;source.workspaces.w.status='completed';await repo.observe(source);source.at++;source.workspaces.w.status='in-progress';await repo.observe(source);source.at++;source.workspaces.w.status='completed';await repo.observe(source);assert.equal((await repo.view()).items.filter(i=>i.kind==='workspace-completed').length,2)})
+
+test('전체 읽음은 지정한 항목만 한 번에 저장하고 실패하면 모두 안 읽음으로 유지한다',async()=>{
+ const store=storage(),repo=new InboxRepository(store)
+ const record=(id:string)=>repo.record({id,kind:'reply',title:'Reply',body:'Result',workspaceId:'w',sessionKey:'a',at:BASE})
+ await record('a');await record('b');await record('new')
+ store.fail(true);await assert.rejects(()=>repo.change({ids:['a','b'],read:true}));assert.equal((await repo.view()).unread,3)
+ store.fail(false);await repo.change({ids:['a','b','removed'],read:true})
+ const result=await new InboxRepository(store).view();assert.equal(result.unread,1);assert.equal(result.items.find(i=>i.id==='new')?.read,false)
+ await assert.rejects(()=>repo.change({ids:['a'],read:false} as any))
+ await assert.rejects(()=>repo.change({ids:'all',read:true} as any))
+})

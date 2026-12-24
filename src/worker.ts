@@ -1,3 +1,4 @@
+import {GamesRepository} from './games'
 // Pod 워커. 화면(패널)의 요청을 받아 orca CLI 와 호스트 API 로 데이터를 모으고 조작을 실행한다.
 // 셸을 거치지 않고 execFile 로 인자 배열을 넘기므로 입력값이 명령으로 해석되지 않는다.
 import { execFile, spawn } from 'node:child_process'
@@ -253,6 +254,8 @@ export default async function activate(orca: any, cli: typeof runCli = runCli): 
   const progress=new ProgressRepository(orca.storage)
   const dashboardSource=new DashboardSource()
   const machineSource=new MachineSource()
+  const games=new GamesRepository(orca.storage)
+  const postGames=()=>orca.panels.post('pod.games.changed',{invalidated:true})
   const priorities=new PriorityRepository(orca.storage)
   const attention=new AttentionRepository(orca.storage)
   const inbox=new InboxRepository(orca.storage)
@@ -283,6 +286,10 @@ export default async function activate(orca: any, cli: typeof runCli = runCli): 
   orca.panels.handle('pod.attention.change',async(input:unknown)=>postAttention(await attention.change(input,await snapshot(0))))
   orca.panels.handle('pod.attention.reply',async(input:unknown)=>replyToDecision({attention,snapshot:()=>snapshot(0),cli,post:postAttention},input))
   orca.panels.handle('pod.session.send',async(input:unknown)=>sessionMessages.send(input,{snapshot:()=>snapshot(0),cli}))
+  orca.panels.handle('pod.games.view',async()=>{await snapshot();return games.view()})
+  orca.panels.handle('pod.games.configure',async(input:unknown)=>{await games.configure(input);await snapshot(0);postGames();return games.view()})
+  orca.panels.handle('pod.games.move',async(input:unknown)=>{await snapshot(0);const result=await games.move(input);postGames();return result})
+  orca.panels.handle('pod.games.ack',async(input:unknown)=>games.acknowledge(input))
   orca.panels.handle('pod.inbox.view',async()=>{await snapshot();return {...await inbox.view(),error:inboxError}})
   orca.panels.handle('pod.inbox.change',async(input:any)=>{const result=await inbox.change(input);postInbox();return {...result,error:inboxError}})
   let progressError:string|null=null
@@ -342,6 +349,7 @@ export default async function activate(orca: any, cli: typeof runCli = runCli): 
       topicSets().catch(() => ({}) as Record<string, TopicSet>)
     ])
     const snap = normalize(ps, terminals, ids, Date.now(), topics)
+    try{if(await games.observe(snap))postGames()}catch{orca.log('게임 기록 저장 실패')}
     try{if(await inbox.observe(snap))postInbox();inboxError=null}catch{inboxError='알림함을 저장하지 못했습니다';postInbox()}
     try {
       if(await progress.observe(snap))orca.panels.post('pod.progress.changed',{})
@@ -576,6 +584,7 @@ export default async function activate(orca: any, cli: typeof runCli = runCli): 
       readOnly: activeTurn?.kind === 'briefing' || activeTurn?.kind === 'topics' || activeTurn?.kind === 'watch',
       historyWorkspaceIds: activeTurn?.targets.length ? [...new Set(activeTurn.targets.map(target=>target.workspaceId))] : undefined,
       reminderWorkspaceIds: activeTurn?.targets.length ? [...new Set(activeTurn.targets.map(target=>target.workspaceId))] : undefined,
+      workPlan:async(input,snap,change)=>{assertCurrent();if(change){const result=await games.plan(input,snap,()=>relayEnabled&&active()&&rt.view().busy&&controlEpoch===epoch&&provider===selected&&controlRuntime===rt&&activeTurn?.id===requestId);postGames();return result}return games.view()},
       reminders:async(input,snap,change)=>{
         assertCurrent()
         const journal=readWorkJournal(await orca.storage.get(WORK_JOURNAL_KEY));assertCurrent()

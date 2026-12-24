@@ -1,3 +1,7 @@
+import {gameJobId,gameClockId,bombElapsed,orderedJobs,type GameState,type GameSettings,type GameJob} from '../games'
+import {paintBombs} from './games'
+import {settingsTabs,type SettingsTab} from './settings-tabs'
+import { readRacePlan, type RacePlan } from '../task-race'
 // Pod 패널: 요약 → 지금 움직이는 에이전트 → 디렉토리별 워크스페이스(상태별) / 에이전트 / 그래프.
 import { currentLang, langPersisted, langPref, normalizePref, setLangPref, t, tt, type LangPref } from './i18n'
 import { applyAppearance, readAppearance, type Appearance } from './appearance'
@@ -68,12 +72,56 @@ const state = {
   scopeMode: 'repo' as 'repo' | 'topic',
   focusScope: 'all' as 'all' | 'configured',
   showReminders: true,
+  taskRace: false,
+  racePlan: {order:[],minutes:{}} as RacePlan,
   topicScope: null as string | null,
   controlPosition: 'bottom' as ControlPosition,
   priorityLevel:null as PriorityLevel|null,
   error: null as string | null,
   lastSync: 0,
   syncing: false
+}
+
+// Add a stable feature ID here when a new setting ships; acknowledged IDs survive updates.
+const SETTINGS_FEATURES=[{id:'timer-fire-v1',tab:'games' as SettingsTab}]
+const SETTINGS_FEATURES_KEY='pod.settings.seen.v1'
+let seenSettingsFeatures=new Set<string>()
+let featureWrite:Promise<void>=Promise.resolve()
+const unreadSettingsFeatures=()=>SETTINGS_FEATURES.filter(f=>!seenSettingsFeatures.has(f.id))
+function refreshSettingsNews():void{
+ const unread=unreadSettingsFeatures()
+ settingsBtn.querySelector('.settings-new-count')?.remove()
+ if(unread.length)settingsBtn.append(h('span',{class:'settings-new-count','aria-label':t('새 기능 {n}개',{n:unread.length})},String(unread.length)))
+ settingsBtn.classList.toggle('has-new-settings',!!unread.length)
+ for(const badge of document.querySelectorAll<HTMLElement>('[data-settings-new]')){const count=unread.filter(f=>f.tab===badge.dataset.settingsNew).length;badge.hidden=!count;badge.textContent=String(count)}
+}
+function acknowledgeSettings(tab:SettingsTab):void{
+ if(tab==='games'&&!gameState)return
+ const ids=unreadSettingsFeatures().filter(f=>f.tab===tab).map(f=>f.id)
+ if(!ids.length)return
+ featureWrite=featureWrite.catch(()=>{}).then(async()=>{const next=new Set([...seenSettingsFeatures,...ids]);await orca.storage.set(SETTINGS_FEATURES_KEY,[...next]);seenSettingsFeatures=next;refreshSettingsNews()}).catch(()=>{})
+}
+async function loadSettingsNews():Promise<void>{try{const value=await orca.storage.get(SETTINGS_FEATURES_KEY);if(Array.isArray(value))seenSettingsFeatures=new Set(value.filter((v:unknown):v is string=>typeof v==='string'))}catch{}refreshSettingsNews()}
+let gameState:GameState|null=null
+let gameLoad=0
+async function loadGames():Promise<void>{const version=++gameLoad;try{const next=await call<GameState>('pod.games.view',{},true);if(version!==gameLoad)return;gameState=next;renderBody();const section=document.querySelector('.settings-games');if(section){section.replaceWith(gamesSettings());if(document.querySelector('[data-settings-tab=games][aria-selected=true]'))acknowledgeSettings('games')}}catch{toast(t('타이머를 불러오지 못했습니다'),'err')}}
+async function configureGames(change:Partial<GameSettings>):Promise<void>{if(!gameState)return;const version=++gameLoad;try{const next=await call<GameState>('pod.games.configure',change,true);if(version!==gameLoad)return;gameState=next;renderBody();const section=document.querySelector('.settings-games');if(section){section.replaceWith(gamesSettings());if(document.querySelector('[data-settings-tab=games][aria-selected=true]'))acknowledgeSettings('games')}}catch{toast(t('타이머 설정을 저장하지 못했습니다'),'err')}}
+let acknowledging=false
+function gameTick():void{if(document.visibilityState==='hidden'||sheetOpen()||!gameState?.settings.enabled)return;if(!gameState||!gameState.settings.bombs||progress.isHistory()||state.view==='dashboard'&&dashboard.history())return;const ids=paintBombs(document,gameState);if(!ids.length||acknowledging)return;acknowledging=true;ids.forEach(item=>{const c=gameState?.clocks[item.id];if(c?.cycle===item.cycle)c.burstShown=true});void call('pod.games.ack',ids,true).catch(()=>toast(t('타이머 표시를 저장하지 못했습니다'),'err')).finally(()=>acknowledging=false)}
+function gamesSettings():HTMLElement{
+ const section=h('section',{class:'settings-section settings-games'},h('h3',null,t('응답 대기 타이머'))),s=gameState?.settings
+ if(!s){section.append(h('button',{type:'button',class:'quiet',onClick:()=>void loadGames()},t('다시 불러오기')));return section}
+ const row=(label:string,control:HTMLElement,hint?:string)=>h('label',{class:'settings-row'},h('span',null,label,hint?h('small',null,hint):null),control)
+ const choice=(key:keyof GameSettings,options:[string,string][])=>{const input=h('select',{'data-setting':key},...options.map(([value,label])=>h('option',{value},label))) as HTMLSelectElement;input.value=String(s[key]);input.addEventListener('change',()=>{const value=input.value;input.disabled=true;const parsed=key==='parallel'||key==='budgetMinutes'?Number(value):['enabled','race','bombs','fire','reducedMotion'].includes(key)?value==='true':value;void configureGames({[key]:parsed}).finally(()=>input.disabled=false)});return input}
+ const toggle=(key:keyof GameSettings)=>choice(key,[['true',t('켜짐')],['false',t('꺼짐')]])
+ const enabled=h('select',{'data-setting':'timerEnabled'},h('option',{value:'true'},t('켜짐')),h('option',{value:'false'},t('꺼짐'))) as HTMLSelectElement
+ enabled.value=String(s.enabled&&s.bombs);enabled.addEventListener('change',()=>{enabled.disabled=true;void configureGames({enabled:enabled.value==='true',bombs:enabled.value==='true'}).finally(()=>enabled.disabled=false)})
+ const minutes=h('input',{type:'number',min:1,max:1440,step:1,value:s.budgetMinutes,'data-setting':'budgetMinutes','aria-label':t('제한시간 (분)')}) as HTMLInputElement
+ minutes.addEventListener('change',()=>{const value=Number(minutes.value);if(!minutes.checkValidity()||!Number.isInteger(value)||value<1||value>1440){minutes.reportValidity();minutes.value=String(s.budgetMinutes);return}minutes.disabled=true;void configureGames({budgetMinutes:value}).finally(()=>minutes.disabled=false)})
+ section.append(row(t('응답 대기 타이머'),enabled,t('메시지를 보낸 뒤 Claude의 응답이 끝나 유휴 상태가 되면 시작')),row(t('제한시간 (분)'),minutes,t('1~1440분')),row(t('초과 시 불꽃 효과'),toggle('fire'),t('초과한 세션과 주제의 상단에 불꽃 표시')),row(t('동작 줄이기'),toggle('reducedMotion')))
+
+ const fireRow=section.querySelector('[data-setting=fire]')?.closest('label');if(fireRow&&!seenSettingsFeatures.has('timer-fire-v1')){fireRow.classList.add('settings-feature-new');fireRow.querySelector('span')?.append(h('b',{class:'settings-new-label'},t('새 기능')))}
+ return section
 }
 
 const PREFS_KEY = 'pod.prefs'
@@ -1050,6 +1098,7 @@ const VIEWS: { id: View; label: string; icon: string }[] = [
 ]
 
 function setView(v: View): void {
+  if(v!=='graph'&&progress.isHistory())progress.returnToCurrent()
   if (detail.isOpen()) {
     detail.dispose()
     graph.select(null)
@@ -1062,7 +1111,7 @@ function setView(v: View): void {
   renderBody()
 }
 
-function openSettings(): void {
+function openSettings(initialTab:SettingsTab='general'): void {
   renderTop()
   const row=(label:string,control:HTMLElement,hint?:string)=>h('label',{class:'settings-row'},h('span',null,label,hint?h('small',null,hint):null),control)
   const select=(key:string,value:string,options:[string,string][],change:(value:string)=>void)=>{
@@ -1074,7 +1123,7 @@ function openSettings(): void {
   const locked=progress.isHistory()||!!dashboard.history()&&state.view==='dashboard'
   const grouping=select('groupBy',state.groupBy,[['topic',t('주제별')],['status',t('상태별')]],value=>{state.groupBy=value as 'topic'|'status';void savePrefs();renderBody()})
   grouping.disabled=locked
-  openSheet({title:t('설정'),className:'settings-page',footerHint:false,submitLabel:t('닫기'),onSubmit:()=>{},body:[
+  const sections=[
     h('section',{class:'settings-section'},h('h3',null,t('화면')),
       row(t('테마'),select('appearance',state.appearance,[['system',t('시스템 설정')],['dark',t('다크')],['light',t('라이트')]],value=>{state.appearance=readAppearance(value);applyAppearance(state.appearance);void savePrefs()})),
       row(t('언어'),select('language',state.language,[['auto',t('자동')],['ko','한국어'],['en','English']],value=>{state.language=normalizePref(value);void savePrefs()}),t('패널을 다시 불러올 때 적용')), // i18n-skip: language names
@@ -1090,7 +1139,8 @@ function openSettings(): void {
       controller.settings()),
     h('div',{class:'settings-save-state'},h('p',{class:'settings-save-error settings-preferences-error',role:'alert'},preferencesError),h('button',{class:'pill-btn settings-retry',type:'button',hidden:!preferencesError,onClick:()=>void savePrefs()},t('다시 저장'))),
     h('div',{class:'settings-utilities'},refreshBtn)
-  ]})
+  ]
+  openSheet({title:t('설정'),className:'settings-page',footerHint:false,submitLabel:t('닫기'),onSubmit:()=>{},body:[settingsTabs({general:[sections[0]],work:[sections[1]],alerts:[sections[2]],control:[sections[3]],games:[gamesSettings()]},initialTab,{counts:Object.fromEntries(['general','work','alerts','control','games'].map(tab=>[tab,unreadSettingsFeatures().filter(f=>f.tab===tab).length])),visit:acknowledgeSettings}),...sections.slice(4)]})
 }
 
 let viewSegmentKey=''
@@ -1113,10 +1163,10 @@ function renderTop(): void {
   const nextViewSegmentKey=state.view+'|'+progress.isHistory()+'|'+currentLang()
   if(nextViewSegmentKey!==viewSegmentKey){
   mainViews.replaceChildren(...VIEWS.filter(v=>v.id==='focus'||v.id==='graph').map(v=>
-    h('button',{type:'button',class:state.view===v.id?'on':'','data-view':v.id,'aria-pressed':String(state.view===v.id),disabled:progress.isHistory()&&v.id!=='graph',onClick:()=>setView(v.id)},icon(v.icon),v.label)))
+    h('button',{type:'button',class:state.view===v.id?'on':'','data-view':v.id,'aria-pressed':String(state.view===v.id),onClick:()=>setView(v.id)},icon(v.icon),v.label)))
   viewSeg.replaceChildren(
     ...VIEWS.map((v) =>
-      h('button', { class: state.view === v.id ? 'on' : '',disabled:progress.isHistory()&&v.id!=='graph', role: 'tab', 'aria-selected': String(state.view === v.id), onClick: () => setView(v.id) }, icon(v.icon), v.label)
+      h('button', { class: state.view === v.id ? 'on' : '', role: 'tab', 'aria-selected': String(state.view === v.id), onClick: () => setView(v.id) }, icon(v.icon), v.label)
     )
   )
     viewSegmentKey=nextViewSegmentKey
@@ -1828,6 +1878,9 @@ const controller = createController({
   openSettings,
   includesFocusWorkspace:(id,allowMissing=false)=>{const current=ws(id);return current?state.focusScope==='all'||inScope(current)&&shownStatus(current)&&(!state.priorityLevel||priorityOf(current)?.level===state.priorityLevel):allowMissing&&state.focusScope==='all'},
   showReminders:()=>state.showReminders,
+  gamesContent:()=>null,
+  gamesSignature:()=>JSON.stringify(gameState),
+  orderTasks:tasks=>{if(!gameState?.settings.enabled)return tasks;const order=new Map(orderedJobs(gameState).map((j,i)=>[j.workspaceId,i]));return [...tasks].sort((a,b)=>(order.get(a.work.id)??Infinity)-(order.get(b.work.id)??Infinity))},
   attentionChanged:value=>inbox.receiveAttention(value),
   source: (w, a) => {
     controller.el.classList.remove('reading')
@@ -1843,7 +1896,7 @@ const controller = createController({
 })
 
 const inbox=createInbox({call,snapshot:()=>state.snap,
- select:(id,key)=>{const w=ws(id);if(!w||key&&!w.agents.some(a=>a.key===key)){toast(t('선택한 대상을 찾을 수 없어요. 다시 선택해 주세요.'),'err');return}state.view='focus';state.focusScope='all';void savePrefs();renderTop();renderBody();controller.focusWork({workspaceId:id,sessionKey:key});controller.focus()},
+ select:(id,key)=>{const w=ws(id);if(!w||key&&!w.agents.some(a=>a.key===key)){toast(t('선택한 대상을 찾을 수 없어요. 다시 선택해 주세요.'),'err');return}progress.returnToCurrent();state.view='focus';state.focusScope='all';void savePrefs();renderTop();renderBody();controller.focusWork({workspaceId:id,sessionKey:key});controller.focus()},
  source:item=>{const w=ws(item.workspaceId);if(w)detail.open(w.id,item.sessionKey??undefined,undefined,{host:detailHost()})}
 })
 
@@ -1851,6 +1904,7 @@ const inbox=createInbox({call,snapshot:()=>state.snap,
 
 const historySections:Record<string,'open'|'closed'|'all'>={}
 const graph = createGraph({
+  timerActive:id=>!progress.isHistory()&&!!gameState?.settings.enabled&&gameState.settings.bombs&&Object.values(gameState.clocks).some(c=>c.workspaceId===id&&!c.working&&(c.startedAt!==null||c.elapsedMs>0)),
   openWorkspace: w => progress.isHistory()?progress.select(w.id,null):controller.select(w),
   memory: id => journal[id],
   readOnly:progress.isHistory,
@@ -1951,6 +2005,7 @@ function renderGraph(snap: Snapshot): void {
       .map((w) => w.id)
   )
   view.update(snap, visible)
+  if(!historical&&gameState)paintBombs(stage,gameState)
   if(historical)view.select(progress.selection()?{wsId:progress.selection()!,agentKey:null}:null)
   else {const target=controller.selection();view.select(target?{wsId:target.workspaceId,agentKey:target.sessionKey}:null)}
   requestAnimationFrame(() => view.attached())
@@ -1960,6 +2015,7 @@ function renderGraph(snap: Snapshot): void {
 /* ---------- 그리기 ---------- */
 
 function renderBody(): void {
+  document.body.classList.toggle('game-motion-reduced',!!gameState?.settings.reducedMotion)
   const snap = state.snap
   dashboard.setVisible(state.view==='dashboard')
   controller.setFocusMode(state.view==='focus')
@@ -2027,6 +2083,8 @@ function savePrefs(): Promise<void> {
     scopeMode: state.scopeMode,
     focusScope: state.focusScope,
     showReminders: state.showReminders,
+    taskRace:state.taskRace,
+    racePlan:{order:[...state.racePlan.order],minutes:{...state.racePlan.minutes}},
     topicScope: state.topicScope,
     controlPosition: state.controlPosition,
     priorityLevel:state.priorityLevel,
@@ -2077,6 +2135,8 @@ async function loadPrefs(): Promise<void> {
     if (p.focusScope === 'all' || p.focusScope === 'configured') state.focusScope = p.focusScope
     if (typeof p.showReminders === 'boolean') state.showReminders = p.showReminders
     if (typeof p.topicScope === 'string' && p.topicScope.length <= 2000) state.topicScope = p.topicScope
+    state.taskRace=p.taskRace===true
+    state.racePlan=readRacePlan(p.racePlan)
     state.controlPosition=readControlPosition(p.controlPosition)
     state.priorityLevel=['P0','P1','P2'].includes(p.priorityLevel)?p.priorityLevel:null
     if (p.groupBy === 'topic' || p.groupBy === 'status') state.groupBy = p.groupBy
@@ -2135,7 +2195,7 @@ async function start(): Promise<void> {
   applyAppearance(state.appearance)
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(state.appearance==='system')applyAppearance(state.appearance)})
   mount()
-  await Promise.all([loadPrefs(),loadPriorities(), (async () => {
+  await Promise.all([loadPrefs(),loadPriorities(),loadSettingsNews(), (async () => {
     try { journal = readWorkJournal(await orca.storage?.get?.(WORK_JOURNAL_KEY)) }
     catch { toast(t('작업 기억을 불러오지 못했어요. 새로고침해 주세요.'), 'err') }
   })()])
@@ -2150,11 +2210,13 @@ async function start(): Promise<void> {
     if('invalidated' in v)controller.observeAttention()
     else controller.receiveAttention(v)
   })
+  orca.plugin?.on?.('pod.games.changed',()=>void loadGames())
   orca.plugin?.on?.('pod.inbox.changed',()=>void inbox.refresh())
   orca.plugin?.on?.('pod.reminders.changed', (v: Parameters<typeof controller.receiveReminders>[0]) => controller.receiveReminders(v))
   orca.plugin?.on?.('pod.progress.changed',()=>{void progress.refresh();dashboard.invalidate()})
   orca.plugin?.on?.('pod.priority.changed',()=>void loadPriorities().then(()=>{renderTop();renderBody()}))
   await sync(true)
+  void loadGames()
   controller.observeWatch()
   controller.observeAttention()
   void inbox.refresh()
@@ -2162,6 +2224,7 @@ async function start(): Promise<void> {
   window.setInterval(() => {
     if (document.visibilityState === 'visible') {void sync();controller.observeWatch();controller.observeAttention();dashboard.tick()}
   }, 4000)
+  window.setInterval(gameTick,120)
   window.setInterval(tick, 10_000)
 }
 

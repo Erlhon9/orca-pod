@@ -53,7 +53,7 @@ test('Claude 관제는 승인 생략·기본 도구·사용자 설정 없이 Pod
   assert.ok(args.includes('--restricted'))
   assert.ok(args.includes('--strict-mcp-config'))
   assert.deepEqual(args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--strict-mcp-config')), [
-    'mcp__pod__pod_attention_propose', 'mcp__pod__pod_reminders', 'mcp__pod__pod_reminder_change', 'mcp__pod__pod_attention', 'mcp__pod__pod_attention_change', 'mcp__pod__pod_search_history', 'mcp__pod__pod_sessions', 'mcp__pod__pod_read_session', 'mcp__pod__pod_send_session'
+    'mcp__pod__pod_work_plan', 'mcp__pod__pod_attention_propose', 'mcp__pod__pod_reminders', 'mcp__pod__pod_reminder_change', 'mcp__pod__pod_attention', 'mcp__pod__pod_attention_change', 'mcp__pod__pod_search_history', 'mcp__pod__pod_sessions', 'mcp__pod__pod_read_session', 'mcp__pod__pod_send_session'
   ])
   for (const name of ['Bash', 'Read', 'Glob', 'Grep', 'SendMessage', 'ListAgents']) assert.equal(args.includes(name), false)
 })

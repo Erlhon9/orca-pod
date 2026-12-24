@@ -27,7 +27,7 @@ export function workFlow(workspaces:WorkspaceView[],totalSessions:number,attenti
     const title=agent?.title??work.name,cleanTitle=title.replace(/^(?:\[[^\[\]\n]{1,60}\]\s*)+/,'')||title
     const reply=agent?.lastMessage&&!/^(Viewed image|Image displayed)\.?$/i.test(agent.lastMessage.trim())?agent.lastMessage:''
     const prompt=sessionRequest(agent?.prompt??''),stamp=agent?.updatedAt??work.lastActivityAt
-    const button=h('button',{type:'button',class:'flow-work',disabled:locked,tabindex:chosen?'0':'-1','data-flow-workspace':work.id,'data-flow-session':agent?.key??'','data-group':group,'data-observation':observation.kind,'aria-pressed':String(chosen),'aria-expanded':String(chosen),onClick:()=>select(target)},
+    const button=h('button',{type:'button',class:'flow-work','data-game-workspace':work.id,'data-game-session':agent?.key??'',disabled:locked,tabindex:chosen?'0':'-1','data-flow-workspace':work.id,'data-flow-session':agent?.key??'','data-group':group,'data-observation':observation.kind,'aria-pressed':String(chosen),'aria-expanded':String(chosen),onClick:()=>select(target)},
       h('span',{class:'flow-work-name'},
         h('span',{class:'flow-session-title'},agent?avatar(agent,'sm'):icon('folder'),h('strong',null,cleanTitle),h('time',{title:stamp?new Date(stamp).toLocaleString():undefined},stamp?agoFull(stamp):'')),
         h('span',{class:'flow-session-context'},h('span',null,`${work.repo} / ${work.name}`),h('small',null,flowLabel(observation))),

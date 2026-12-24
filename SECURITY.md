@@ -18,6 +18,7 @@ Both embedded adapters give the model these worker-owned tools:
 | `pod_reminders` | Saved reminders, exact targets, deadlines, notification state, and current time/timezone |
 | `pod_reminder_change` | Explicit scheduling, rescheduling, cancellation, or retry of a reminder |
 | `pod_search_history` | On-demand, bounded conversation search in the Pod host's existing Orca index |
+| `pod_work_plan` | Explicit source-bound duration estimates and ranks for Work Run; no sends, completion, or writes in automatic briefings |
 | `pod_sessions` | Current supported agent sessions, exact keys, state, and recent reply excerpts |
 | `pod_read_session` | Up to 12 transcript entries from a verified chat or terminal session ID; terminal screen or latest chat excerpt fallback only when no address is available |
 | `pod_send_session` | One message to one supported agent terminal or verified native chat |
@@ -25,7 +26,7 @@ Both embedded adapters give the model these worker-owned tools:
 The worker rejects unknown fields, unknown or duplicate session keys, completed send targets, shell targets, malformed terminal handles, and empty or oversized messages. It resolves the target against a fresh Orca snapshot before executing a CLI argument array, without a shell. Native chat delivery requires an Orca-provided UUID, never one inferred from a title or provider key. Busy chats queue messages. Native tool approvals remain in the original session.
 
 - **Claude Code:** version 2.1.325 or later is required. Pod uses restricted mode, `dontAsk`, an empty built-in tool list, disabled slash commands, strict MCP configuration, and empty user/project/local setting sources. It explicitly disables bypass permission mode. It does not install a command hook or grant Bash, file tools, or Claude messaging tools. Managed policies still apply.
-- **Codex:** Pod disables shell, execution, editing, subagents, web search, apps, plugins, and configured external MCP servers for its Control thread. The thread uses a read-only sandbox, never requests approval escalation, and exposes the nine dynamic tools above.
+- **Codex:** Pod disables shell, execution, editing, subagents, web search, apps, plugins, and configured external MCP servers for its Control thread. The thread uses a read-only sandbox, never requests approval escalation, and exposes the ten dynamic tools above.
 - Older Codex Control threads with the earlier tool set are replaced with a new thread; recent visible context is carried over on the next user request.
 - Both adapters start in Pod's private temporary Control directory instead of a repository. Provider switching carries recent visible conversation context, without requesting a response from the previous provider. Old Claude sessions from a repository are replaced with a new restricted session while preserving visible context.
 
@@ -82,3 +83,9 @@ Public screenshots use fictional fixtures rather than live workspace data. The r
 ## Reporting
 
 Do not put credentials, private transcripts, or exploitable details in public issues. Open a minimal issue at the [Pod repository](https://github.com/Erlhon9/orca-pod/issues) asking for a private reporting channel before sharing sensitive evidence.
+
+## Optional local reply timers
+
+Reply timers and their optional fire effect are off by default. Its worker-owned storage retains a bounded workload history, source-bound forecasts, manual queue overrides, and Claude request/reply observation fingerprints. Bomb clocks start only after a newly observed request has completed its response, never from pre-existing idle sessions or native permission requests. Disabling timers pauses clocks. Expiry only changes a visual effect; it does not send messages, notify externally, complete tasks, or install an OS service. Unknown estimates remain unknown. Enabling bombs does not start clocks for replies that finished while bombs were off.
+
+New-setting badges store acknowledged feature IDs locally. Visiting a setting does not turn the feature on. The fire sprite is packaged with Pod and does not load from an external service.

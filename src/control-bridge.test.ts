@@ -45,7 +45,7 @@ test('목록·조회·전달만 노출하며 다른 도구·메서드와 잘못�
   const s = await setup(async () => { calls++; return {} })
   try {
     const list = await s.rpc('tools/list')
-    assert.deepEqual(list.body.result.tools.map((tool: any) => tool.name), ['pod_attention_propose', 'pod_reminders', 'pod_reminder_change', 'pod_attention', 'pod_attention_change', 'pod_search_history', 'pod_sessions', 'pod_read_session', 'pod_send_session'])
+    assert.deepEqual(list.body.result.tools.map((tool: any) => tool.name), ['pod_work_plan', 'pod_attention_propose', 'pod_reminders', 'pod_reminder_change', 'pod_attention', 'pod_attention_change', 'pod_search_history', 'pod_sessions', 'pod_read_session', 'pod_send_session'])
     assert.equal((await s.rpc('tools/call', { name: 'Bash', arguments: { command: 'echo blocked' } })).body.error.code, -32602)
     assert.equal((await s.rpc('resources/read', { uri: 'file:///demo/private' })).body.error.code, -32601)
     const invalid = await fetch(s.config.url, { method: 'POST', headers: s.headers, body: '{' })

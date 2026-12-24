@@ -5068,8 +5068,10 @@ button.work-priority:hover { border-color:currentColor; }
 .scope-summary[hidden] { display: none; }
 .settings-page { width: 100%; max-width: none; height: 100dvh; min-height: 0; max-height: 100dvh; margin: 0; padding: 20px clamp(16px,4vw,40px); border: 0; border-radius: 0; box-shadow: none; background: var(--bg); }
 .scrim:has(> .settings-page) { padding: 0; background: var(--bg); backdrop-filter: none; }
-.settings-page > h2,.settings-page > .sheet-actions,.settings-page > .settings-save-error,.settings-utilities { max-width: 720px; margin-inline: auto; }
-.settings-page > h2 { margin-bottom: 24px; }
+.settings-page > .settings-header,.settings-page > .settings-save-error,.settings-utilities { max-width: 720px; margin-inline: auto; }
+.settings-header { display:flex;align-items:center;gap:16px;position:sticky;top:-20px;z-index:2;padding:16px 0;margin-bottom:24px;background:var(--bg);border-bottom:1px solid var(--line); }
+.settings-header h2 { margin:0; }
+.settings-back { display:inline-flex;align-items:center;gap:6px;min-height:36px;flex:none; }
 .settings-section { max-width: 720px; margin: 0 auto 24px; padding-top: 18px; border-top: 1px solid var(--line); }
 .settings-section h3 { margin: 0 0 12px; font-size: 13px; font-weight: 650; }
 .settings-row { display: grid; grid-template-columns: minmax(100px,1fr) minmax(130px,240px); align-items: center; gap: 16px; padding: 10px 0; font-size: 12px; }
@@ -5092,7 +5094,6 @@ button.work-priority:hover { border-color:currentColor; }
 .settings-watch-details summary { cursor: pointer; padding: 8px 0; }
 .settings-watch { border: 0; padding: 6px 0; margin: 0; display: grid; gap: 12px; }
 .settings-watch .watch-save { justify-self: start; }
-.settings-page > .sheet-actions { position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); }
 .settings-utilities { padding: 0 0 12px; }
 .control .dk-row { min-height: 28px; }
 .control .dk-actions > .icon-btn { background: transparent; border-color: transparent; color: var(--muted); }
@@ -5535,3 +5536,90 @@ button.work-priority:hover { border-color:currentColor; }
 .inbox-empty { padding:24px 0;color:var(--muted);font-size:13px; }
 @media(max-width:780px){.focus-task-card { padding:18px;gap:15px; }.focus-task-card .focus-question { font-size:20px; }}
 @media(max-width:420px){.focus-task-card { padding:14px; }.task-actions { gap:10px; }.task-actions > button { font-size:11px; }.inbox-open { padding-inline:4px;font-size:11px; }.task-latest { font-size:12px; }.inbox-item-actions { flex-wrap:wrap; }}
+
+/* 선택형 작업 레이스: 막대는 예상 시간이며 완료율을 나타내지 않는다. */
+.task-race{padding:16px;margin-bottom:14px;border:1px solid var(--border);border-radius:12px;display:grid;gap:10px}
+.race-heading{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.race-heading small{opacity:.7}
+.race-scene{position:relative;height:84px;overflow:hidden;border-radius:9px;background:linear-gradient(#bce6e4,#e8f2d3);isolation:isolate}
+.race-city{background:linear-gradient(#b7d5ef,#e5d9ed)}.race-night{background:linear-gradient(#343e69,#8f91b8)}
+.race-scene:before{content:'';position:absolute;inset:35px -40px 14px;background:repeating-linear-gradient(90deg,#567d7166 0 25px,transparent 25px 55px);transform:skewY(-5deg);animation:race-land 6s linear infinite}
+.race-road{position:absolute;bottom:0;left:0;right:0;height:17px;background:#4a5263;border-top:2px dashed #f5df9b}
+.race-car{position:absolute;bottom:12px;left:22%;font-size:32px;z-index:1;animation:race-bounce .6s ease-in-out infinite alternate;transform:scaleX(-1)}
+.race-cloud{position:absolute;top:3px;right:20%;font-size:30px;color:white}
+.race-row{display:flex;gap:5px;align-items:center;min-width:0}.race-task{position:relative;overflow:hidden;flex:1;min-width:0;text-align:left;padding:10px;border:1px solid var(--border);border-radius:7px;background:transparent;color:inherit}
+.race-task[aria-pressed=true]{outline:2px solid var(--accent)}.race-fill{position:absolute;inset:0 auto 0 0;background:#729ed844;transition:width .28s}.race-name{position:relative;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.race-row input{width:56px;min-width:0}.race-row>.quiet{padding:4px}
+@keyframes race-land{to{translate:-55px 0}}@keyframes race-bounce{to{translate:0 -3px}}
+@media(prefers-reduced-motion:reduce){.race-scene:before,.race-car{animation:none}.race-fill{transition:none}}
+
+/* 알림함은 작은 창 안에서 목록만 스크롤한다. */
+.sheet.inbox-sheet{max-width:560px;max-height:min(620px,76dvh);display:flex;flex-direction:column;overflow:hidden;margin-bottom:12px}
+.inbox-sheet>h2,.inbox-sheet>.sheet-actions{flex:none}
+.inbox-sheet .inbox-list{overflow-y:auto;min-height:0;overscroll-behavior:contain;padding-right:4px}
+.inbox-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;top:0;z-index:1;background:var(--popover);padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}
+.inbox-item{padding:12px 0}.inbox-item-top strong{font-size:12px}.inbox-preview{font-size:12px;line-height:1.5;margin:8px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.inbox-item-body{margin:6px 0;font-size:12px}.inbox-item-body>summary{cursor:pointer;color:var(--muted);font-size:11px}.inbox-item-actions{font-size:11px}
+
+/* Optional games: a bounded footer, never a replacement for the workspace map. */
+.settings-tabs-host{max-width:720px;margin:0 auto}.settings-tabs{display:flex;gap:4px;position:sticky;top:52px;z-index:3;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;margin-bottom:18px}.settings-tabs>button{flex:1;padding:9px 10px;border-radius:4px;color:var(--muted);font-size:12px}.settings-tabs>button[aria-selected=true]{background:var(--hover);color:var(--fg);box-shadow:inset 0 -2px var(--ring)}.settings-tab-panel[hidden]{display:none!important}.settings-tab-panel>.settings-section{padding-top:0;border-top:0}.settings-tab-panel{min-height:200px}
+.work-run[hidden]{display:none!important}.work-run{flex:none;min-width:0;overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);margin:8px 0;max-height:300px;scrollbar-width:thin}.graph-stage>.work-run{flex:0 1 290px;min-height:150px;max-height:38%;margin:8px}.graph-stage>.graph-wrap{min-height:160px}.dk-attention>.work-run{max-height:240px;margin-bottom:12px}.run-heading{display:flex;gap:9px;align-items:center;flex-wrap:wrap;padding:9px 11px;position:sticky;top:0;z-index:4;background:var(--bg);border-bottom:1px solid var(--line);font-size:10px}.run-heading strong{font-size:12px}.run-counts{color:var(--muted)}.run-eta{margin-left:auto;color:var(--fg)}.run-heading .quiet{padding:3px 5px;font-size:10px}.run-scroll{overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}.run-world{min-width:900px}.run-axis{display:flex;justify-content:space-between;position:relative;padding:6px 8px;height:27px;font-size:9px;color:var(--muted);border-bottom:1px solid var(--line)}.run-now-label{position:absolute;top:5px;color:var(--fg)}.run-lane{border-bottom:1px solid var(--line)}.run-lane-title{display:flex;gap:8px;padding:6px 10px;font-size:10px;position:sticky;left:0;width:min(650px,90%);background:var(--bg)}.run-lane-title small{font-size:9px;color:var(--muted)}.run-lane-title small:last-child{margin-left:auto}.run-track{position:relative;height:60px;overflow:hidden;background:#b4baa1}.run-track canvas{width:100%;height:100%;image-rendering:pixelated}.run-timeline{height:48px;position:relative;margin:0 0 5px;background:var(--bg)}.run-job{position:absolute;top:1px;bottom:1px;min-width:16px;overflow:hidden;padding:6px 8px;text-align:left;border:1px solid #59684b;border-top:2px solid #8b9967;border-radius:5px;background:#38452e;color:#e0e5ce;box-shadow:inset 0 1px #ccd6ac0a}.run-job b{display:block;font-size:10px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.run-job small{display:block;font-size:9px;opacity:.8;margin-top:4px}.run-job.queued{cursor:grab}.run-job.running{background:#655a3c;border-color:#b29a66}.run-job.done{background:#293c30;border-color:#4c6954;color:#b5c8ae}.run-job.unknown{background-image:repeating-linear-gradient(135deg,transparent 0 5px,#ffffff09 5px 6px)}.run-job[data-insert=before]{border-left:4px solid #ffda96}.run-job[data-insert=after]{border-right:4px solid #ffda96}.run-job[data-insert]:after{content:'▾';position:absolute;top:0;left:0;color:#ffda96}.run-now-marker{position:absolute;top:0;bottom:0;width:1px;border-left:1px dashed #f7d49acc;pointer-events:none;z-index:2;transition:left .35s}.run-scroll-hint{display:flex;justify-content:space-between;gap:10px;font-size:9px;color:var(--muted);padding:6px 10px}.run-detail:empty{display:none}.run-detail,.run-position{padding:7px 10px;font-size:10px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;flex-wrap:wrap}.run-detail button{margin-left:auto}.run-position[hidden]{display:none}.run-position select{background:var(--card);color:var(--fg);font-size:10px;border:1px solid var(--line);padding:5px 7px;border-radius:4px;max-width:230px}.work-run[data-theme=rail] .run-job{border-radius:3px;border-bottom:5px solid #293429}.work-run[data-theme=harbor] .run-job{border-radius:5px 5px 9px 9px;background-color:#304950}.work-run[data-theme=harbor] .run-job.running{background-color:#526a5e}
+.gc.game-bomb,.gc-sess.game-bomb,.flow-work.game-bomb{position:relative;isolation:isolate;background:rgba(var(--bomb-color),.18);overflow:hidden;transition:background .5s}.game-bomb-rim{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;overflow:visible}.game-bomb-rim rect{fill:none;stroke:rgb(var(--bomb-color));stroke-width:2;stroke-dasharray:var(--bomb-progress) 100;stroke-linecap:round;transition:stroke .5s}.game-bomb-expired .game-bomb-rim rect{stroke-dasharray:100 100}.game-bomb.game-bomb-expired{background:rgba(205,92,80,.3)}.game-bomb-burst:after{content:'';position:absolute;left:50%;top:50%;width:16px;height:16px;background:#ffe5a8;box-shadow:-16px 0 #e9a462,16px 0 #e9a462,0 -16px #e9a462,0 16px #e9a462,-12px -12px #c87958,12px 12px #c87958;image-rendering:pixelated;pointer-events:none;z-index:5;animation:game-burst .55s steps(4) forwards}.game-group-alert{font-size:9px;color:#d3ad72;border:1px solid #8e724b;padding:2px 4px;white-space:nowrap;border-radius:3px}.game-group-alert[hidden]{display:none}.game-group-alert.expired{color:#e5a08a;border-color:#a46658}@keyframes game-burst{0%{opacity:0;transform:translate(-50%,-50%) scale(.3)}30%{opacity:1;transform:translate(-50%,-50%) scale(1.2)}100%{opacity:0;transform:translate(-50%,-50%) scale(2)}}
+@media(prefers-reduced-motion:reduce){.run-now-marker,.game-bomb{transition:none}.game-bomb-burst:after{animation:none;display:none}}.game-motion-reduced .run-now-marker,.game-motion-reduced .game-bomb{transition:none}.game-motion-reduced .game-bomb-burst:after{display:none;animation:none}
+@media(max-width:540px){.settings-tabs{gap:1px}.settings-tabs>button{padding:8px 4px;font-size:11px}.run-heading{gap:6px}.run-eta{margin-left:0}.run-lane-title{width:calc(100vw - 50px)}.graph-stage>.work-run{margin:5px;max-height:36%}}
+
+.gh{position:relative}.gh>.game-group-alert{position:absolute;bottom:-7px;left:50%;transform:translateX(-50%);font-size:8px;line-height:10px;padding:0 3px;background:var(--card)}
+
+/* Keep pixel geometry independent of the potentially very long scrollable time axis. */
+.graph-stage>.work-run{flex:0 0 auto;min-height:0;max-height:none;overflow:visible}.graph-stage:has(>.work-run:not([hidden]))>.graph-wrap{min-height:80px}.dk-attention>.work-run{max-height:none}.run-scroll{overflow-x:auto;overflow-y:hidden}.run-lane{position:relative}.run-lane-title{position:absolute;left:0;top:0;z-index:3;height:17px;padding:2px 8px;background:rgba(22,30,25,.8);color:#dce4cf;pointer-events:none}.run-lane-title small{color:#b5c1a4}.run-track{height:52px;position:relative;overflow:hidden}.run-track canvas{position:absolute;top:0;max-width:none;image-rendering:pixelated}.run-timeline{height:29px;margin-bottom:3px}.run-job{padding:3px 6px;border-radius:4px}.run-job b{font-size:10px}.run-job small{font-size:8px;margin-top:1px}.run-axis{height:23px;padding:4px 8px}.run-now-label{top:3px;padding:0 3px;background:var(--bg);z-index:2}.run-scroll-hint{padding:3px 9px;min-height:20px}.run-scroll-hint .quiet{padding:2px 4px;font-size:9px}.run-heading{padding:6px 9px;min-height:30px}.run-lane-title{width:min(650px,90%)}
+@media(max-height:650px){.run-track{height:36px}.run-timeline{height:26px}.run-heading{padding:4px 7px;gap:5px}.run-job{padding:2px 5px}.run-lane-title{height:14px;font-size:9px}.run-lane-title small{font-size:8px}}
+
+@media(max-height:550px){.run-track{height:24px}.graph-stage:has(>.work-run:not([hidden]))>.graph-wrap{min-height:48px}.run-lane-title{height:12px;font-size:8px}.run-lane-title small{font-size:7px}}
+
+/* Extra observed work gets real rows; keep both axes scrollable inside the games area. */
+.graph-stage>.work-run,.dk-attention>.work-run{flex:0 1 auto;min-height:160px;max-height:min(460px,44dvh);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin}.run-job.unknown{background-image:none;border-style:dashed}.run-track{background:#cbd6bc}.run-scroll{overscroll-behavior:contain}.run-heading{z-index:5}
+@media(max-height:650px){.graph-stage>.work-run,.dk-attention>.work-run{max-height:36dvh;min-height:130px}}
+
+.run-job.unknown:not(.running):not(.done){background-color:var(--bg);border-color:#4b5b42}.run-job{margin-left:2px}
+
+/* Ticket timers: readable border, quiet periodic nudge near expiry. */
+.gc.game-bomb,.gc-sess.game-bomb,.flow-work.game-bomb{box-shadow:inset 0 0 0 1px rgba(var(--bomb-color),.45),0 0 9px rgba(var(--bomb-color),.12);background:rgba(var(--bomb-color),.22)}
+.game-bomb-rim rect{stroke-width:3;filter:drop-shadow(0 0 2px rgba(var(--bomb-color),.6))}
+.game-bomb-critical{animation:game-bomb-nudge 4s ease-in-out infinite}
+@keyframes game-bomb-nudge{0%,85%,100%{translate:0 0}88%,94%{translate:-1.5px 0}91%,97%{translate:1.5px 0}}
+.gh>.game-group-alert{bottom:-15px;font-size:11px;font-weight:750;line-height:16px;min-height:22px;padding:2px 8px;border:1px solid #edbd63;border-radius:5px;background:#513b18;color:#ffe2a0;box-shadow:0 2px 6px #0008;z-index:3}
+.gh>.game-group-alert.expired{background:#602b27;color:#ffd0c6;border-color:#f18b79}
+.gh.game-group-warning{border-color:#c79a4d;box-shadow:0 0 0 1px #c79a4d44}
+.gh.game-group-overdue{border-color:#ed8574;box-shadow:0 0 0 1px #ed857455}
+@media(prefers-reduced-motion:reduce){.game-bomb-critical{animation:none}}
+.game-motion-reduced .game-bomb-critical{animation:none}
+
+.game-timer-readout{display:inline-flex;flex:none;align-items:center;padding:2px 5px;border-radius:4px;background:#263626;color:#d1f4b9;border:1px solid #82b464;font-size:10px;font-weight:750;line-height:14px;white-space:nowrap;pointer-events:none}
+.game-timer-readout.expired{background:#632d27;color:#ffe0d7;border-color:#ef9a87}
+.gc-head>.game-timer-readout,.gc-progress>.game-timer-readout{margin-left:auto}
+.gc-sess.game-bomb .gc-state{display:none}
+.gc-sess>.game-timer-readout{margin-left:auto;padding:0 3px;font-size:9px;line-height:14px}
+.flow-work>.game-timer-readout{margin-left:5px}
+
+/* Natural fire sprite: an upward-only flame on overdue sessions and topics. */
+.timer-burning{position:relative;isolation:isolate}
+.timer-fire{position:absolute;left:0;right:0;top:-20px;height:24px;pointer-events:none;z-index:3;background-image:url('./assets/timer-fire-v1.png');background-size:400% 200%;background-repeat:no-repeat;background-position:0 0;mask-image:linear-gradient(transparent 0%,#000 20%,#000 84%,transparent 86%);mix-blend-mode:screen;animation:timer-fire-frames 1.2s steps(1,end) infinite;opacity:.85}
+@keyframes timer-fire-frames{0%{background-position:0 0}12.5%{background-position:33.333333% 0}25%{background-position:66.666667% 0}37.5%{background-position:100% 0}50%{background-position:0 100%}62.5%{background-position:33.333333% 100%}75%{background-position:66.666667% 100%}87.5%,100%{background-position:100% 100%}}
+.gc.game-bomb,.gc-sess.game-bomb,.flow-work.game-bomb{overflow:visible}
+.gc.game-bomb-expired{background:var(--card);box-shadow:none}
+.gc-sess.game-bomb-expired{background:var(--muted-fill);box-shadow:inset 0 1px #dc874977}
+.flow-work.game-bomb-expired{background:var(--card);box-shadow:inset 0 1px #dc874977}
+.game-bomb-expired>.game-bomb-rim{display:none}
+.gc-sessions{gap:8px}
+.timer-fire-still>.timer-fire,.game-motion-reduced .timer-fire{animation:none;background-position:0 0}
+body:has(.settings-page) .timer-fire{animation-play-state:paused}
+@media(prefers-reduced-motion:reduce){.timer-fire{animation:none;background-position:0 0}}
+
+.settings-open{position:relative}.settings-new-count{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:9px;background:var(--ring);color:var(--bg);font-size:10px;line-height:1;font-weight:750;margin-left:5px}.settings-open>.settings-new-count{position:absolute;right:-4px;top:-4px;margin:0;border:2px solid var(--bg);min-width:18px;height:18px}.settings-open.has-new-settings{box-shadow:0 0 0 1px color-mix(in srgb,var(--ring) 55%,transparent)}.settings-new-count[hidden]{display:none}.settings-feature-new{border:1px solid color-mix(in srgb,var(--ring) 40%,var(--line));background:color-mix(in srgb,var(--ring) 7%,var(--bg));border-radius:7px;padding:12px;margin:6px 0}.settings-new-label{font-size:9px;letter-spacing:.02em;color:var(--ring);margin-left:8px}
+
+/* One time badge per outer card; keep the flame outside its upper edge. */
+.game-timer-summary{position:absolute;right:10px;bottom:8px;pointer-events:none;z-index:3}
+.game-timer-summary>.game-timer-readout{font-size:10px;line-height:15px;padding:2px 6px}
+.gc:has(>.game-timer-summary) .gc-progress{padding-right:76px}
+
+.gc:has(>.game-timer-summary){padding-bottom:34px}
+.gc:has(>.game-timer-summary) .gc-progress{padding-right:0}

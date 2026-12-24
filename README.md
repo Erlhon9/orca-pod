@@ -2,7 +2,7 @@
 
 **Pick up the next piece of work. Keep every agent in view.**
 
-Version **0.7.0** · [Release notes](CHANGELOG.md#070)
+Version **0.7.1** · [Release notes](CHANGELOG.md#071)
 
 ![Pod graph with fictional example workspaces](images/graph.jpg)
 
@@ -10,7 +10,9 @@ Pod brings unfinished work, its next step, and the session input together. Conti
 
 ## What you can do
 
-- **Keep the surface quiet.** Open Settings from the gear for language, System/Dark/Light appearance, the default view, repository/topic scope, grouping, visible statuses, dashboard widgets, and Control preferences. The main view keeps the current work and prompt; settings changes preserve your draft.
+- **Reply wait timer:** Configure an optional timer in Settings > Timers, with a custom limit of 1–1440 minutes. A new Claude reply returning to idle starts the clock. Each session shows minutes remaining or overdue; the workspace summarizes its longest-waiting session. A border sweep, warning badges, and a gentle near-expiry nudge help identify waiting replies. Optionally enable a low natural flame along the top edge of overdue sessions and their topics; the fire effect is off by default. New settings are highlighted with an unread count until viewed. Reduced motion is supported. The timer never completes tasks or sends notifications. Work Run has been removed.
+
+- **Keep the surface quiet.** Open Settings from the gear for General, Work, Notifications, Control, and Games tabs. Use the sticky Back button to return. The main view keeps the current work and prompt; settings changes preserve your draft.
 - **Continue unfinished work.** Focus presents a session with its latest request, readable reply, and a suggested next step. Saved next steps and explicit next actions in replies appear first; otherwise the card explains what to review or continue. Write a plan, question, or instruction directly to that exact session. Work remains open until its workspace is explicitly completed, even when the agent has stopped, a PR has merged, or there is no unanswered question. **Next task** changes the card without completing or dismissing it.
 - **Keep updates in Inbox.** A bell and count stay in the top bar in both Focus and Graph. Inbox separates native requests from new final replies, ended sessions, observed PR check/merge changes, explicit workspace completion, and scheduled reminders. Read/unread affects only the notification; **Continue work** opens the exact session. Agent reports remain reports, and PR checks or merges are not labeled deployment completion. Existing snapshot updates feed Inbox without a new periodic model call.
 - **Get reminded at the time you choose.** Ask Control “Remind me about this session in 30 minutes” or “Remind me tomorrow at 9 AM.” Pod saves the exact time and sends a desktop notification with the panel closed, while Orca is running and awake. After a restart or wake, overdue notifications are sent once; uncertain delivery requires an explicit retry. Settings → Scheduled notifications pauses alerts without deleting schedules. Hiding Work reminders only hides the panel section. Seen/cancel stops a scheduled alert; Show now brings it into the panel without sending. Existing panel-only reminders stay silent until explicitly rescheduled. Focus also shows saved next steps and recent reply excerpts; these are context, not proof of unfinished work or automatic notification requests.

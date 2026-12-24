@@ -187,3 +187,10 @@ test('공식 원문 읽기 실패는 빈 대화나 다른 화면으로 대체하
   await assert.rejects(()=>relayTool({snapshot:async()=>source,cli:async()=>{calls++;throw new Error('transcript unavailable')}},'pod_read_session',{key:terminal.key}))
   assert.equal(calls,1)
 })
+
+test('작업 계획은 읽기 전용 쓰기·취소·선택 범위 밖 대상을 거절하고 CLI를 실행하지 않는다',async()=>{
+ const {GamesRepository}=await import('./games'),{workFingerprint}=await import('./work-memory');let stored:unknown=null,calls=0;const repo=new GamesRepository({get:async()=>stored,set:async(_k,v)=>{stored=structuredClone(v)}}),source=snap();source.workspaces.w.id='w';source.workspaces.w.branch='feature';source.workspaces.w.status='in-progress';source.workspaces.other={...source.workspaces.w,id:'other'};
+ const deps={snapshot:async()=>source,cli:async()=>{calls++;return {}},historyWorkspaceIds:['w'],workPlan:async(input:unknown,s:any,change:boolean)=>change?repo.plan(input,s):repo.view()};
+ const view=await relayTool(deps,'pod_work_plan',{}) as any;assert.equal(view.workspaces.length,1);assert.equal(view.workspaces[0].workspaceId,'w');
+ const item={workspaceId:'other',sourceVersion:workFingerprint(source.workspaces.other),minutes:10,reason:'Source',rank:0};await assert.rejects(()=>relayTool(deps,'pod_work_plan',{items:[item]}));await assert.rejects(()=>relayTool({...deps,readOnly:true},'pod_work_plan',{items:[{...item,workspaceId:'w'}]}));await assert.rejects(()=>relayTool({...deps,active:()=>false},'pod_work_plan',{}));assert.equal(calls,0);assert.equal(stored,null)
+})

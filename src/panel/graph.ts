@@ -57,6 +57,7 @@ interface GEdge {
 }
 
 export interface GraphHooks {
+  timerActive?(workspaceId:string):boolean
   memory?(id: string): WorkMemory | undefined
   readOnly?():boolean
   priority?(w:WorkspaceView):WorkPriority|null
@@ -121,13 +122,13 @@ function cardSessions(w: WorkspaceView): AgentView[] {
   return w.agents.filter((a) => a.state !== 'done')
 }
 
-function cardHeight(w: WorkspaceView, memory?: WorkMemory,progress=false): number {
+function cardHeight(w: WorkspaceView, memory?: WorkMemory,progress=false,timer=false): number {
   const r = recap(w, memory)
   const lines = r ? 1 : 0
   const sess = cardSessions(w)
   const rows = Math.min(sess.length, 3) + (sess.length > 3 ? 0.7 : 0)
   const strip = w.terminals.length || w.agents.some((a) => a.surface === 'chat' && a.state !== 'done')
-  return 14 + 18 + lines * 15 + (memory?.nextStep ? 21 : 0) + (rows ? 6 + rows * 23 : 0) + (strip ? 26 : 0) +(progress?21:0)+ 10
+  return 14 + 18 + lines * 15 + (memory?.nextStep ? 21 : 0) + (rows ? 6 + rows * 28 : 0) + (strip ? 26 : 0) +(progress?21:0)+(timer?25:0)+ 10
 }
 
 export function createGraph(hooks: GraphHooks) {
@@ -584,7 +585,7 @@ export function createGraph(hooks: GraphHooks) {
         const angle = out + (rand() - 0.5) * 1.6
         const siblings = members.get(keyOf(w))?.length ?? 1
         const len = parent ? 110 : sec.hw + CARD_W / 2 + 4 + Math.sqrt(siblings) * 6
-        const hh = cardHeight(w, hooks.readOnly?.()?undefined:hooks.memory?.(w.id),!!hooks.progress?.(w.id)) / 2
+        const hh = cardHeight(w, hooks.readOnly?.()?undefined:hooks.memory?.(w.id),!!hooks.progress?.(w.id),!!hooks.timerActive?.(w.id)) / 2
         const live = cardSessions(w)
         const node = add({
           id: `w:${id}`,
@@ -619,7 +620,7 @@ export function createGraph(hooks: GraphHooks) {
     })
     const row = h(
       'button',
-      { class: 'gc-sess', 'data-state': a.state, 'data-sel': `s:${a.key}`, title: a.title },
+      { class: 'gc-sess','data-game-workspace':w.id,'data-game-session':a.key, 'data-state': a.state, 'data-sel': `s:${a.key}`, title: a.title },
       h('span', { class: 'gc-glyph', 'data-type': a.type }, agentGlyph(a.type)),
       h('span', { class: 'gc-st' }, a.title),
       h('span', { class: 'gc-state' }, a.state === 'working' && a.tool ? a.tool.name : AGENT_STATE_LABEL[a.state]),
@@ -678,7 +679,7 @@ export function createGraph(hooks: GraphHooks) {
     const state = sess.some((a) => a.state === 'blocked') ? 'blocked' : sess.some((a) => a.state === 'waiting') ? 'waiting' : sess.some((a) => a.state === 'working') ? 'working' : ''
     const el = h(
       'div',
-      { class: `gc${brief.changed ? ' unread' : ''}`, 'data-work': w.id, tabindex: '0', 'data-attn': state,'data-attention':String(sess.some(a=>a.state==='blocked'||a.state==='waiting'&&a.tool?.name==='AskUserQuestion'&&readQuestions(a.tool.input).length)),'data-progress':String(!!hooks.progress?.(w.id)), style: { '--c': p.color } },
+      { class: `gc${brief.changed ? ' unread' : ''}`,'data-game-card':true,'data-game-workspace':w.id, 'data-work': w.id, tabindex: '0', 'data-attn': state,'data-attention':String(sess.some(a=>a.state==='blocked'||a.state==='waiting'&&a.tool?.name==='AskUserQuestion'&&readQuestions(a.tool.input).length)),'data-progress':String(!!hooks.progress?.(w.id)), style: { '--c': p.color } },
       h(
         'div',
         { class: 'gc-head' },
@@ -799,7 +800,7 @@ export function createGraph(hooks: GraphHooks) {
           hooks.addSection(p.repoId)
         })
       } else if (p.kind === 'hub') {
-        const fo = s('foreignObject', { x: -p.hw - 8, y: -p.hh - 8, width: p.hw * 2 + 16, height: p.hh * 2 + 16 })
+        const fo = s('foreignObject', { x: -p.hw - 8, y: -p.hh - 8, width: p.hw * 2 + 16, height: p.hh * 2 + 16, overflow: 'visible' })
         const pill = h(
           'div',
           { class: `gh${p.collapsed ? ' collapsed' : ''}${p.sub ? ' sub' : ''}`, style: { '--t': p.color }, title: p.collapsed ? t('눌러서 펼치기') : t('눌러서 접기') },
@@ -808,6 +809,9 @@ export function createGraph(hooks: GraphHooks) {
           p.collapsed && p.working ? h('span', { class: 'gh-live work' }, h('i'), p.working) : null,
           h('span', { class: 'gh-n' }, p.count ?? 0)
         )
+        const repo=snap.repos.find(r=>r.id===p.repoId)
+        const members=Object.values(snap.workspaces).filter(w=>w.repoId===p.repoId&&(hooks.groupBy()==='status'?w.status===p.section:p.topicId?w.topic===p.topicId||!p.sub&&!!w.topic&&topicRoot(repo?.topics??[],w.topic)===p.topicId:!w.topic)).map(w=>w.id)
+        pill.append(h('span',{class:'game-group-alert','data-game-group':JSON.stringify(members),hidden:true}))
         if (p.topicId !== undefined) {
           const add = h('button', { class: 'gh-add',disabled:!!hooks.readOnly?.(), title: p.topicId ? t('새 워크스페이스 · 하위 주제') : t('여기에 새 워크스페이스') }, icon('plus'))
           add.addEventListener('click', (ev) => {
@@ -838,7 +842,7 @@ export function createGraph(hooks: GraphHooks) {
       } else {
         const w = snap.workspaces[p.wsId!]
         g.setAttribute('data-sel', `w:${w.id}`)
-        const fo = s('foreignObject', { x: -p.hw - 10, y: -p.hh - 10, width: p.hw * 2 + 20, height: p.hh * 2 + 26 })
+        const fo = s('foreignObject', { x: -p.hw - 10, y: -p.hh - 10, width: p.hw * 2 + 20, height: p.hh * 2 + 26, overflow: 'visible' })
         const c = card(p, w)
         fo.append(h('div', { class: 'gc-wrap' }, c))
         g.append(fo)

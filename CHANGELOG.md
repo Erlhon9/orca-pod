@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.1
+
+Released 2026-12-24. Optional reply timers, natural-fire warnings, and clearer settings and notifications.
+
+- Group Settings into General, Work, Notifications, Control, and Timers tabs with keyboard navigation and a sticky Back header.
+- Add an independent, default-off fire-effect setting. Highlight new settings with unread counts on the Settings button and relevant tab; acknowledge only after the tab is viewed and the acknowledgement is saved.
+- Add a standalone optional reply wait timer with custom limits of 1–1440 minutes and one remaining/overdue minute label per outer card (workspace cards summarize the longest-waiting session). Retain the visual ticket warning after a sent Claude request has produced a new response and returned to idle. Do not start from old idle sessions, permission requests, or interrupted work. Pause clocks when timers are disabled. Color the ticket, trace the card border clockwise, and show restrained natural-fire animation along the top of overdue sessions and their topics (a still flame under reduced motion); collapsed topics show larger high-contrast warning badges without clipping. Strengthen the timer border and gently nudge cards every four seconds in the last 20%, respecting reduced-motion settings. No task completion, session send, or desktop notification occurs on expiry.
+- Keep Inbox in a height-limited window with two-line previews and expandable full messages. Mark the currently unread items as read in one atomic update, leaving native requests untouched.
+- Allow returning directly from dated history to current Focus, including through Inbox Continue work. Preserve session drafts and targets.
+- Timers and fire effects are off by default for new installs. No new plugin capabilities, OS background service, or remote telemetry.
+
 ## 0.7.0
 
 Released 2026-12-15. Pod now brings unfinished work, direct session input, and important updates into one place.

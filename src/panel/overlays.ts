@@ -248,13 +248,15 @@ export function openSheet(opts: SheetOptions): () => void {
     opts.submitIcon ? icon(opts.submitIcon) : null,
     opts.submitLabel
   ) as HTMLButtonElement
+  const settings=opts.className==='settings-page'
+  if(settings){submit.className='quiet settings-back';submit.replaceChildren(icon('back'),t('뒤로'));submit.setAttribute('aria-label',t('뒤로'))}
   const form = h(
-    opts.className==='settings-page'?'section':'form',
+    settings?'section':'form',
     { class: `sheet${opts.className ? ' '+opts.className : ''}`, role:'dialog', 'aria-modal':'true', 'aria-label':opts.title },
-    h('h2', {tabindex:'-1'}, opts.title),
+    settings?h('header',{class:'settings-header'},submit,h('h2',{tabindex:'-1'},opts.title)):h('h2', {tabindex:'-1'}, opts.title),
     opts.sub ? h('div', { class: 'sub' }, opts.sub) : null,
     opts.body,
-    h(
+    settings?null:h(
       'div',
       { class: 'sheet-actions' },
       opts.footerHint===false ? h('span',{class:'spacer'}) : h('span', { class: 'hint' }, h('kbd', null, '⌘'), ' ', h('kbd', null, 'Enter'), t(' 실행 · '), h('kbd', null, 'Esc'), t(' 닫기')),
@@ -320,7 +322,7 @@ export function openSheet(opts: SheetOptions): () => void {
   sheetClose = close
   document.body.append(scrim)
   sync()
-  queueMicrotask(() => (form.querySelector(opts.className==='settings-page'?'h2':'textarea, input, select, button') as HTMLElement | null)?.focus())
+  queueMicrotask(() => (form.querySelector(settings?'.settings-back':'textarea, input, select, button') as HTMLElement | null)?.focus())
   return close
 }
 

@@ -90,7 +90,7 @@ export function createProgress(api:ProgressApi) {
     el.dataset.history=String(!!date)
   }
   render()
-  return {el,refresh,update:()=>{if(requestKey!==key())void refresh();else render()},
+  return {el,refresh,returnToCurrent:()=>{date=null;selected=null;requestKey='';generation++;render()},update:()=>{if(requestKey!==key())void refresh();else render()},
     history:()=>date?{key:JSON.stringify([date,viewKey,selected,workLimit,view?.events.map(e=>[e.id,e.kind,e.retracted]),loading,error,saving]),empty:!ready()?.count,content:context}:null,
     snapshot:()=>date?historicalSnapshot(ready()?.workspaces??[],ready()?.lastAt??Date.now()):null,
     isHistory:()=>!!date,

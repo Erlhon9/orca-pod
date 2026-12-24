@@ -9,6 +9,8 @@ import { ProgressRepository } from './progress';
 import { PriorityRepository } from './work-priority';
 import { ReminderRepository, REMINDERS_KEY } from './reminders';
 import { InboxRepository } from './inbox';
+import { GamesRepository,gameJobId } from './games';
+import {workFingerprint} from './work-memory';
 import { dashboardQuery, paginateDashboard } from './dashboard';
 const panelCode = execFileSync('bun', ['build', 'src/panel/app.ts', '--target=browser'], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
 const w = {
@@ -48,6 +50,7 @@ async function fixture(lang = 'en', initial = {}, initialSnapshot = snapshot()) 
     const calls = [];
     const priorities=new PriorityRepository({get:async key=>structuredClone(stored[key]),set:async(key,value)=>{if(failSave)throw new Error("fictional failure");stored[key]=structuredClone(value)}});
     let failSave = false;
+    const games=new GamesRepository({get:async key=>structuredClone(stored[key]),set:async(key,value)=>{if(failSave)throw new Error('fictional storage failure');stored[key]=structuredClone(value)}});
     const reminders=new ReminderRepository({get:async key=>structuredClone(stored[key]),set:async(key,value)=>{if(failSave)throw new Error('fictional storage failure');stored[key]=structuredClone(value)}});
     const inbox=new InboxRepository({get:async key=>structuredClone(stored[key]),set:async(key,value)=>{if(failSave)throw new Error('fictional storage failure');stored[key]=structuredClone(value)}});
     let failTopicApply = false;
@@ -84,6 +87,10 @@ async function fixture(lang = 'en', initial = {}, initialSnapshot = snapshot()) 
                 if(name==='pod.reminders.view')return structuredClone(await reminders.view(snap,readWorkJournal(stored[WORK_JOURNAL_KEY])));
                 if(name==='pod.reminders.change'){const result=await reminders.change(input,snap,readWorkJournal(stored[WORK_JOURNAL_KEY]));events.get('pod.reminders.changed')?.(structuredClone(result));return structuredClone(result);}
                 if(name==='pod.reminders.configure'){await reminders.configure(input);const result=await reminders.view(snap,readWorkJournal(stored[WORK_JOURNAL_KEY]));events.get('pod.reminders.changed')?.(structuredClone(result));return structuredClone(result);}
+                if(name==='pod.games.view'){if(initial['mock-games-pending'])return new Promise(()=>{});await games.observe(snap);return games.view();}
+                if(name==='pod.games.configure'){await games.configure(input);await games.observe(snap);return games.view();}
+                if(name==='pod.games.move')return games.move(input);
+                if(name==='pod.games.ack')return games.acknowledge(input);
                 if(name==='pod.inbox.view')return inbox.view();
                 if(name==='pod.inbox.change')return inbox.change(input);
                 if(name==='pod.attention.change') { const current=attention.items.find(item=>item.id===input.id); if(current) { attention.recent=[current,...attention.recent]; attention.items=attention.items.filter(item=>item.id!==current.id); attention.current=attention.items[0]||null; } return structuredClone(attention); }
@@ -127,7 +134,8 @@ async function fixture(lang = 'en', initial = {}, initialSnapshot = snapshot()) 
         window, document: window.document, stored, calls,
         emit: (next) => { snap = next; events.get('pod.changed')?.(structuredClone(next));void progress.observe(next).then(changed=>{if(changed)events.get('pod.progress.changed')?.({});}).catch(()=>{}); },
         invalidate: (next) => { snap=next;events.get('pod.changed')?.({invalidated:true}); },
-        progress,
+        progress, games,
+        refreshGames:async()=>{await games.observe(snap);events.get('pod.games.changed')?.({invalidated:true});},
         control: (next) => events.get('pod.control.view')?.({...controlView,...next}),
         deferSend: () => {holdSend=true;},
         finishSend: (error) => error ? rejectSend?.(error) : pendingSend?.({status:'accepted'}),
@@ -1044,11 +1052,13 @@ test('설정으로 옮긴 선택지는 기본 화면에 없고 설정을 닫아�
   f.document.querySelector('.gc-head').click();
   const area=f.document.querySelector('.dk-composer textarea');area.value='설정 중에도 남을 초안';area.dispatchEvent(new f.window.Event('input'));
   const target=f.document.querySelector('.dk-target').dataset.targetKey;
-  openSettings(f);const page=f.document.querySelector('.settings-page');assert.equal(page.getAttribute('role'),'dialog');
+  f.document.querySelector('.settings-open').focus();openSettings(f);const page=f.document.querySelector('.settings-page');assert.equal(page.getAttribute('role'),'dialog');
   assert.ok(page.querySelector('[data-setting=appearance]'));assert.ok(page.querySelector('.filter-btn'));assert.ok(page.querySelector('.scope-bar'));assert.ok(page.querySelector('.dk-agent-select'));
   page.querySelector('.filter-btn').click();assert.ok(f.document.querySelector('.menu'));
   f.document.dispatchEvent(new f.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(f.document.querySelector('.menu'),null);assert.equal(f.document.querySelector('.settings-page'),page);
-  closeSettings(f);assert.equal(f.document.querySelector('.settings-page'),null);
+  assert.ok(page.querySelector('.settings-header .settings-back'));assert.equal(page.querySelector('.sheet-actions'),null);
+  page.querySelector('.settings-back').click();await wait(()=>!f.document.querySelector('.settings-page'));
+  assert.equal(f.document.activeElement,f.document.querySelector('.settings-open'));
   assert.equal(f.document.querySelector('.dk-composer textarea'),area);assert.equal(area.value,'설정 중에도 남을 초안');assert.equal(f.document.querySelector('.dk-target').dataset.targetKey,target);
   assert.equal(f.calls.some(c=>/control.send|control.watch.configure|launchAgent/.test(c.name)),false);
  }finally{await f.close()}
@@ -1395,4 +1405,87 @@ test('불명확한 세션 재전송은 같은 요청 ID와 저장한 첨부를 �
   f.sessionReceipt('accepted');f.document.querySelector('.send').click();await wait(()=>f.calls.filter(c=>c.name==='pod.session.send').length===2);const second=f.calls.filter(c=>c.name==='pod.session.send')[1];
   assert.equal(second.input.id,first.input.id);assert.equal(second.input.text,first.input.text);assert.equal(f.savedImages(),1);
  }finally{await f.close()}
+});
+
+test('Work Run은 기존 활성 설정이 있어도 그래프와 집중에서 제거한다',async()=>{
+ const f=await fixture('en');try{
+  await f.games.configure({enabled:true,race:true,bombs:true});await f.refreshGames();
+  assert.equal(f.document.querySelector('.work-run'),null);assert.ok(f.document.querySelector('.graph-wrap'));
+  openSettings(f);f.document.querySelector('[data-settings-tab=games]').click();assert.equal(f.document.querySelector('[data-setting=race]'),null);assert.equal(f.document.querySelector('[data-setting=theme]'),null);assert.ok(f.document.querySelector('[data-setting=timerEnabled]'));closeSettings(f);
+  selectView(f,'Focus');assert.equal(f.document.querySelector('.work-run'),null);
+ }finally{await f.close()}
+});
+
+test('알림은 접힌 본문과 전체 읽음을 제공하고 실패 시 읽음으로 바꾸지 않으며 요청은 남긴다',async()=>{
+ const f=await fixture('en',{'mock-new-user':true});try{
+  const request={id:'approval',kind:'approval',title:'Need approval',workspaceId:w.id,sessionKey:w.agents[0].key};f.attention({current:request,items:[request],recent:[],snoozed:0});
+  for(const id of ['one','two'])await f.inbox({id,kind:'reply',title:'Reply',body:'Long response '.repeat(100),workspaceId:w.id,sessionKey:w.agents[0].key,at:30});
+  f.document.querySelector('.inbox-open').click();await wait(()=>f.document.querySelectorAll('.inbox-item').length===2);
+  assert.equal(f.document.querySelector('.inbox-item-body').open,false);assert.ok(f.document.querySelector('.inbox-preview').textContent.length<=180);
+  f.fail(true);f.document.querySelector('.inbox-mark-all').click();await wait(()=>!!f.document.querySelector('.inbox-error'));assert.equal(f.document.querySelectorAll('.inbox-item[data-read=false]').length,2);
+  f.fail(false);f.document.querySelector('.inbox-mark-all').click();await wait(()=>f.document.querySelectorAll('.inbox-item[data-read=false]').length===0);
+  assert.ok(f.document.querySelector('.inbox-requests').textContent.includes('Need approval'));assert.equal(f.document.querySelector('.inbox-mark-all').disabled,true);
+  assert.equal(f.calls.some(c=>/setStatus|session.send|control.send/.test(c.name)),false);
+ }finally{await f.close()}
+});
+
+test('날짜 기록에서 집중을 누르면 현재로 돌아와 입력을 재개할 수 있다',async()=>{
+ const f=await fixture('en');try{
+  f.document.querySelector('.progress-today').click();await wait(()=>f.document.querySelector('.progress-strip').dataset.history==='true');
+  const focus=f.document.querySelector('.main-views [data-view=focus]');assert.equal(focus.disabled,false);focus.click();
+  await wait(()=>!!f.document.querySelector('.focus-task-card'));assert.equal(f.document.querySelector('.task-compose').disabled,false);
+  selectView(f,'Graph');assert.equal(f.document.querySelector('.progress-strip').dataset.history,'false');
+  f.document.querySelector('.progress-today').click();await wait(()=>f.document.querySelector('.progress-strip').dataset.history==='true');
+  await f.inbox({id:'history-reply',kind:'reply',title:'Reply',body:'Continue current work',workspaceId:w.id,sessionKey:w.agents[0].key,at:50});
+  f.document.querySelector('.inbox-open').click();await wait(()=>!!f.document.querySelector('[data-inbox-id=history-reply]'));
+  f.document.querySelector('[data-inbox-id=history-reply] .inbox-item-actions button').click();await wait(()=>!!f.document.querySelector('.focus-task-card'));assert.equal(f.document.querySelector('.task-compose').disabled,false);
+  assert.equal(f.calls.some(c=>/session.send|control.send|launchAgent/.test(c.name)),false);
+ }finally{await f.close()}
+});
+
+test('설정 종류 탭은 키보드로 이동하며 게임 설정은 실제 저장 후에만 적용된다',async()=>{
+ const f=await fixture('en');try{
+  openSettings(f);const general=f.document.querySelector('[data-settings-tab=general]');assert.equal(general.getAttribute('aria-selected'),'true');general.dispatchEvent(new f.window.KeyboardEvent('keydown',{key:'End',bubbles:true}));assert.equal(f.document.querySelector('[data-settings-tab=games]').getAttribute('aria-selected'),'true');assert.equal(f.document.querySelectorAll('.settings-tab-panel:not([hidden])').length,1);
+  const setting=f.document.querySelector('[data-setting=timerEnabled]');f.fail(true);setting.value='true';setting.dispatchEvent(new f.window.Event('change'));await wait(()=>!setting.disabled);assert.equal(f.stored['pod.games.v1'],undefined);f.fail(false);setting.value='true';setting.dispatchEvent(new f.window.Event('change'));await wait(()=>f.stored['pod.games.v1']?.settings.bombs===true);const minutes=f.document.querySelector('[data-setting=budgetMinutes]');assert.equal(minutes.type,'number');minutes.value='37';minutes.dispatchEvent(new f.window.Event('change'));await wait(()=>f.stored['pod.games.v1']?.settings.budgetMinutes===37);const invalid=f.document.querySelector('[data-setting=budgetMinutes]');invalid.value='0';invalid.dispatchEvent(new f.window.Event('change'));assert.equal(f.stored['pod.games.v1'].settings.budgetMinutes,37);
+  f.document.querySelector('.settings-back').click();await wait(()=>!f.document.querySelector('.settings-page'));assert.ok(f.document.querySelector('.graph-wrap'));assert.equal(f.calls.some(c=>/session.send|control.send/.test(c.name)),false)
+ }finally{await f.close()}
+});
+
+test('폭탄은 이전 idle에 나타나지 않고 새 요청의 답변 뒤 카드 전체와 접힌 라벨에만 표시된다',async()=>{
+ const source=snapshot();source.at=Date.now()-180000;source.workspaces[w.id].agents[0].state='idle';source.workspaces[w.id].agents[0].tool=null;
+ const f=await fixture('en',{},source);try{
+  await f.games.configure({...{enabled:true,bombs:true,fire:true,budgetMinutes:1}},source.at);await f.refreshGames();assert.equal(f.document.querySelector('.work-run'),null);assert.equal(f.document.querySelector('.game-bomb'),null);
+  const working=structuredClone(source);working.at+=1000;working.workspaces[w.id].agents[0].prompt='New request';working.workspaces[w.id].agents[0].state='working';f.emit(working);await f.refreshGames();assert.equal(f.document.querySelector('.game-bomb'),null);
+  const idle=structuredClone(working);idle.at+=1000;idle.workspaces[w.id].agents[0].state='idle';idle.workspaces[w.id].agents[0].lastMessage='Finished new request';f.emit(idle);await f.refreshGames();await wait(()=>!!f.document.querySelector('.gc.game-bomb-expired'));assert.ok(f.document.querySelector('.game-bomb-rim rect[pathLength="100"]'));assert.match(f.document.querySelector('.game-timer-readout').textContent,/min overdue/);assert.ok(f.document.querySelector('.gc.timer-burning>.timer-fire'));assert.equal(f.document.querySelector('.gc-sess .game-timer-readout'),null);assert.equal(f.document.querySelector('.gc').querySelectorAll('.game-timer-readout').length,1);assert.ok(f.document.querySelector('.gc>.game-timer-summary>.game-timer-readout'));assert.ok(f.document.querySelector('.gh.timer-burning>.timer-fire'));assert.equal(f.document.querySelector('.gc-sess>.timer-fire'),null);assert.equal(f.document.querySelector('.game-bomb-burst'),null);assert.equal(f.document.querySelector('.timer-fire').getAttribute('aria-hidden'),'true');const overdue=f.document.querySelector('.game-timer-readout').textContent;await f.games.configure({fire:false});await f.refreshGames();await wait(()=>!f.document.querySelector('.timer-fire'));assert.equal(f.document.querySelector('.game-timer-readout').textContent,overdue);assert.ok(f.document.querySelector('.game-group-alert.expired'));await f.games.configure({fire:true});await f.refreshGames();await wait(()=>!!f.document.querySelector('.timer-fire'));assert.equal(f.document.querySelector('.game-bomb').style.getPropertyValue('--bomb-left'),'');assert.ok(f.document.querySelector('[data-game-group]:not([hidden])'));assert.equal(f.calls.some(c=>/setStatus|session.send|control.send/.test(c.name)),false);
+  await f.games.configure({reducedMotion:true});await f.refreshGames();await wait(()=>!!f.document.querySelector('.timer-fire-still>.timer-fire'));
+  const resumed=structuredClone(idle);resumed.at+=1000;resumed.workspaces[w.id].agents[0].state='working';f.emit(resumed);await f.refreshGames();await wait(()=>!f.document.querySelector('.timer-fire'));assert.equal(f.document.querySelector('.timer-burning'),null);
+ }finally{await f.close()}
+});
+
+
+test('게임 데이터가 응답하지 않아도 기본 그래프와 입력은 먼저 표시한다',async()=>{
+ const f=await fixture('en',{'mock-games-pending':true});try{assert.ok(f.document.querySelector('.graph-wrap'));assert.ok(f.document.querySelector('.gc'));assert.ok(f.document.querySelector('.dk-composer textarea'));assert.equal(f.document.querySelectorAll('.main-views button').length,2);assert.equal(f.calls.some(c=>/session.send|control.send/.test(c.name)),false)}finally{await f.close()}
+});
+
+test('남은 시간이 적은 카드만 흔들고 동작 줄이기와 비활성화 시 경고를 정리한다',async()=>{
+ const source=snapshot();source.at=Date.now()-55000;source.workspaces[w.id].agents[0].state='idle';source.workspaces[w.id].agents[0].tool=null;
+ const f=await fixture('en',{},source);try{
+  await f.games.configure({enabled:true,bombs:true,budgetMinutes:1},source.at);await f.refreshGames();
+  const working=structuredClone(source);working.at+=1000;working.workspaces[w.id].agents[0].prompt='New urgent request';working.workspaces[w.id].agents[0].state='working';f.emit(working);await f.refreshGames();
+  const idle=structuredClone(working);idle.at+=1000;idle.workspaces[w.id].agents[0].state='idle';idle.workspaces[w.id].agents[0].lastMessage='New reply';f.emit(idle);await f.refreshGames();
+  await wait(()=>!!f.document.querySelector('.game-bomb-critical'));assert.match(f.document.querySelector('.game-timer-readout').textContent,/min left/);assert.equal(f.document.querySelector('.timer-fire'),null);assert.ok(f.document.querySelector('.gc .game-timer-readout'));assert.equal(f.document.querySelector('.gc-sess .game-timer-readout'),null);assert.ok(f.document.querySelector('.gh.game-group-warning'));assert.equal(f.document.querySelector('.game-group-alert').closest('foreignObject').getAttribute('overflow'),'visible');assert.ok(f.document.querySelector('.game-group-alert:not([hidden])'));
+  await f.games.configure({reducedMotion:true});await f.refreshGames();await wait(()=>!f.document.querySelector('.game-bomb-critical'));assert.ok(f.document.querySelector('.game-bomb-rim'));
+  await f.games.configure({bombs:false});await f.refreshGames();await wait(()=>!f.document.querySelector('.game-bomb'));assert.equal(f.document.querySelector('.game-bomb-rim'),null);assert.equal(f.document.querySelector('.game-group-warning'),null);
+ }finally{await f.close()}
+});
+
+test('새 설정 배지는 해당 탭을 확인하고 저장한 뒤에만 지워지며 재접속해도 유지된다',async()=>{
+ const f=await fixture('en');let saved;try{
+  assert.equal(f.document.querySelector('.settings-open .settings-new-count').textContent,'1');
+  openSettings(f);assert.equal(f.document.querySelector('[data-settings-new=games]').textContent,'1');assert.ok(f.document.querySelector('.settings-feature-new [data-setting=fire]'));
+  f.fail(true);f.document.querySelector('[data-settings-tab=games]').click();await new Promise(r=>setTimeout(r,20));assert.ok(f.document.querySelector('.settings-open .settings-new-count'));assert.equal(f.stored['pod.settings.seen.v1'],undefined);
+  f.fail(false);f.document.querySelector('[data-settings-tab=general]').click();f.document.querySelector('[data-settings-tab=games]').click();await wait(()=>f.stored['pod.settings.seen.v1']?.includes('timer-fire-v1'));assert.equal(f.document.querySelector('.settings-open .settings-new-count'),null);assert.equal(f.document.querySelector('[data-settings-new=games]').hidden,true);
+  const toggle=f.document.querySelector('[data-setting=fire]');assert.equal(toggle.value,'false');toggle.value='true';toggle.dispatchEvent(new f.window.Event('change'));await wait(()=>f.stored['pod.games.v1']?.settings.fire===true);saved=structuredClone(f.stored);
+ }finally{await f.close()}
+ const reopened=await fixture('en',saved);try{assert.equal(reopened.document.querySelector('.settings-open .settings-new-count'),null);openSettings(reopened);assert.equal(reopened.document.querySelector('.settings-feature-new'),null);assert.equal(reopened.document.querySelector('[data-setting=fire]').value,'true')}finally{await reopened.close()}
 });
